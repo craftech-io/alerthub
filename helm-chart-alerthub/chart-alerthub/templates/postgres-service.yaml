@@ -1,0 +1,44 @@
+{{- if and .Values.global.enabled .Values.postgres.enabled -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "postgres.fullname" . }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "postgres.serviceLabels" . | nindent 4 }}
+  {{- $annotations := dict -}}
+  {{- range $key, $value := .Values.postgres.service.annotations }}
+    {{- $_ := set $annotations $key $value }}
+  {{- end }}
+  {{- if and .Values.postgres.service.loadBalancer.enabled .Values.postgres.service.loadBalancer.annotations }}
+    {{- range $key, $value := .Values.postgres.service.loadBalancer.annotations }}
+      {{- $_ := set $annotations $key $value }}
+    {{- end }}
+  {{- end }}
+  {{- if $annotations }}
+  annotations:
+    {{- toYaml $annotations | nindent 4 }}
+  {{- end }}
+spec:
+  {{- $lbEnabled := and .Values.postgres.service.loadBalancer .Values.postgres.service.loadBalancer.enabled }}
+  type: {{ if .Values.postgres.service.type }}{{ .Values.postgres.service.type }}{{ else }}{{ ternary "LoadBalancer" "ClusterIP" $lbEnabled }}{{ end }}
+  selector:
+    {{- include "postgres.matchLabels" . | nindent 4 }}
+  ports:
+    - name: postgres
+      port: {{ .Values.postgres.service.port }}
+      targetPort: {{ .Values.postgres.service.targetPort | default .Values.postgres.service.port }}
+      protocol: TCP
+  {{- if $lbEnabled }}
+  {{- with .Values.postgres.service.loadBalancer.loadBalancerClass }}
+  loadBalancerClass: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.postgres.service.loadBalancer.sourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.postgres.service.loadBalancer.ip }}
+  loadBalancerIP: {{ . | quote }}
+  {{- end }}
+  {{- end }}
+{{- end }}

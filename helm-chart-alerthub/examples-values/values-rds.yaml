@@ -1,0 +1,76 @@
+# Example values for deploying Alerthub using an external PostgreSQL instance
+# (for example Amazon RDS). The database credentials are fetched from AWS
+# Secrets Manager through the ExternalSecret integration and injected in the
+# Deployment via an existing Kubernetes Secret.
+
+global:
+  enabled: true
+  namespace: prometheus-stack
+  image:
+    repository: "xxx.dkr.ecr.us-east-1.amazonaws.com/alerthub"
+    tag: "v0.0.2"
+    pullPolicy: IfNotPresent
+
+  externalSecrets:
+    secretManager:
+      enabled: true
+      secretStoreRef: cluster-secret-store-sm
+      list:
+        - name: "alerthub"
+          refreshInterval: 1h
+          targetSecretName: stg/alerthub/rds
+
+credentials:
+  autoGenerate:
+    enabled: false
+  rds:
+    enabled: true
+    externalSecret:
+      enabled: true
+      name: alerthub-sm
+      usernameKey: username
+      passwordKey: password
+      connection:
+        host: "alerthub-test.c12eiu0exfbl.us-east-1.rds.amazonaws.com"
+        port: "5432"
+        database: "alerthub"
+    databaseUrl:
+      enabled: false
+      # Provide the connection string (e.g.
+      # "databaseUrl: "host=alerthub.test.us-east-1.rds.amazonaws.com port=5432 user=alerthub password=test dbname=alerthub sslmode=require").
+      databaseUrl: ""        
+initSql:
+  enabled: true
+
+postgres:
+  enabled: false
+
+deployment:
+  enabled: true
+  replicaCount: 1
+  env:
+    - name: PORT
+      value: "8080"
+    - name: SOURCE
+      value: "alertmanager"
+  service:
+    port: 8080
+    targetPort: 8080
+
+  # Ingress exposes the frontend for Excel downloads.
+  ingress:
+    - nameSuffix: alb
+      annotations:
+        alb.ingress.kubernetes.io/group.name: test
+        alb.ingress.kubernetes.io/healthcheck-path: /metrics
+        alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS":443}]'
+        alb.ingress.kubernetes.io/scheme: internal
+        alb.ingress.kubernetes.io/ssl-redirect: '443'
+        alb.ingress.kubernetes.io/target-type: ip
+
+      hosts:
+        - host: alerthub.test.com
+          paths:
+            - /
+      ingressClassName: "alb"
+      pathType: Prefix

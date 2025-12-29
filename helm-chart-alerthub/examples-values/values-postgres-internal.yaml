@@ -1,0 +1,90 @@
+# Example values for deploying the chart locally.
+# Replace the placeholder values with your own configuration before installing.
+global:
+  enabled: true
+  # Namespace where the chart will be installed.
+  namespace: "alerthub"
+  image:
+    # Repository that hosts the Alerthub image.
+    repository: "alerthub"
+    # Tag of the container image to deploy.
+    tag: "0.0.1"
+    pullPolicy: IfNotPresent
+
+credentials:
+  autoGenerate:
+    enabled: true
+
+initSql:
+  # Includes the baseline scripts to create the schema on first install;
+  # override `files` only when you need to provide custom migrations.
+  enabled: true
+
+postgres:
+  enabled: true
+  # Service and ingress are required so Grafana (managed or self-hosted) can
+  # reach the PostgreSQL datasource.
+  image:
+    repository: postgres
+    tag: "15"
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+  persistence:
+    enabled: true
+    volumeName: pgdata
+    claimName: pgdata
+    existingClaim: ""
+    annotations: {}
+    accessModes:
+      - ReadWriteOnce
+    size: 5Gi
+    storageClassName: ""
+    mountPath: /var/lib/postgresql/data
+  service:
+    port: 5432
+    # Enable the LoadBalancer when Grafana is AWS Managed Grafana (outside the cluster).
+    # In that case, we expose this service through an internal AWS NLB so the Grafana PostgreSQL
+    # datasource can reach it.
+    # If Grafana is self-hosted in the same Kubernetes cluster, keep this disabled and
+    # configure the Grafana datasource to use the ClusterIP service DNS directly (no NLB needed).
+    loadBalancer:
+      enabled: true
+      annotations:
+        service.beta.kubernetes.io/aws-load-balancer-name: alerthub
+        service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+        service.beta.kubernetes.io/aws-load-balancer-scheme: internal
+deployment:
+  enabled: true
+  replicaCount: 1
+  env: []
+  service:
+    port: 8080
+  resources:
+    requests:
+      cpu: 50m
+      memory: 200Mi
+    limits:
+      cpu: 300m
+      memory: 500Mi    
+  # Ingress exposes the frontend for Excel downloads.
+  ingress:
+    - nameSuffix: alb
+      annotations:
+        alb.ingress.kubernetes.io/group.name: test
+        alb.ingress.kubernetes.io/healthcheck-path: /metrics
+        alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS":443}]'
+        alb.ingress.kubernetes.io/scheme: internal
+        alb.ingress.kubernetes.io/ssl-redirect: '443'
+        alb.ingress.kubernetes.io/target-type: ip
+
+      hosts:
+        - host: alerthub.test.com
+          paths:
+            - /
+      ingressClassName: "alb"
+      pathType: Prefix

@@ -1,0 +1,230 @@
+{{- $initSqlCfg := dict -}}
+{{- if kindIs "map" .Values.initSql -}}
+  {{- $initSqlCfg = merge (dict) .Values.initSql -}}
+{{- end -}}
+{{- if kindIs "bool" .Values.initSql }}
+  {{- $_ := set $initSqlCfg "enabled" .Values.initSql -}}
+{{- end -}}
+{{- $initSqlEnabledRaw := index $initSqlCfg "enabled" -}}
+{{- $initSqlEnabled := ne (default false $initSqlEnabledRaw) false -}}
+{{- $initContainerCfg := default (dict) (index $initSqlCfg "initContainer") -}}
+{{- if not (kindIs "map" $initContainerCfg) -}}
+  {{- $initContainerCfg = dict -}}
+{{- end -}}
+{{- $bools := dict -}}
+{{- $_ := set $bools "postgresEnabled" true -}}
+{{- if and (kindIs "map" .Values.postgres) (hasKey .Values.postgres "enabled") -}}
+  {{- $postgresRaw := index .Values.postgres "enabled" -}}
+  {{- if kindIs "bool" $postgresRaw -}}
+    {{- $_ := set $bools "postgresEnabled" $postgresRaw -}}
+  {{- else if $postgresRaw -}}
+    {{- $_ := set $bools "postgresEnabled" true -}}
+  {{- else -}}
+    {{- $_ := set $bools "postgresEnabled" false -}}
+  {{- end -}}
+{{- end -}}
+{{- $postgresEnabled := index $bools "postgresEnabled" -}}
+{{- $_ := set $bools "initContainerEnabled" (and $initSqlEnabled $postgresEnabled) -}}
+{{- if hasKey $initContainerCfg "enabled" -}}
+  {{- $initContainerRaw := index $initContainerCfg "enabled" -}}
+  {{- if kindIs "bool" $initContainerRaw -}}
+    {{- $_ := set $bools "initContainerEnabled" (and $initSqlEnabled $initContainerRaw) -}}
+  {{- else if $initContainerRaw -}}
+    {{- $_ := set $bools "initContainerEnabled" $initSqlEnabled -}}
+  {{- else -}}
+    {{- $_ := set $bools "initContainerEnabled" false -}}
+  {{- end -}}
+{{- end -}}
+{{- $initContainerEnabled := index $bools "initContainerEnabled" -}}
+{{- $jobCfg := default (dict) (index $initSqlCfg "job") -}}
+{{- if not (kindIs "map" $jobCfg) -}}
+  {{- $jobCfg = dict -}}
+{{- end -}}
+{{- $_ := set $bools "jobEnabled" (and .Values.global.enabled $initSqlEnabled (not $initContainerEnabled)) -}}
+{{- if hasKey $jobCfg "enabled" -}}
+  {{- $jobEnabledRaw := index $jobCfg "enabled" -}}
+  {{- if kindIs "bool" $jobEnabledRaw -}}
+    {{- $_ := set $bools "jobEnabled" (and .Values.global.enabled $initSqlEnabled $jobEnabledRaw) -}}
+  {{- else if $jobEnabledRaw -}}
+    {{- $_ := set $bools "jobEnabled" (and .Values.global.enabled $initSqlEnabled true) -}}
+  {{- else -}}
+    {{- $_ := set $bools "jobEnabled" false -}}
+  {{- end -}}
+{{- end -}}
+{{- $jobEnabled := index $bools "jobEnabled" -}}
+{{- if $jobEnabled -}}
+{{- $credentialsConfig := (include "alerthub.credentialsSecretConfig" . | fromYaml) -}}
+{{- $rawOverride := default (dict) (index $initSqlCfg "databaseUrlSecret") -}}
+{{- if eq (typeOf $rawOverride) "string" -}}
+  {{- $rawOverride = tpl $rawOverride . | fromYaml -}}
+{{- end -}}
+{{- $dbSecretName := "" -}}
+{{- $dbSecretKey := "" -}}
+{{- $dbEnvValue := "" -}}
+{{- if and $rawOverride $rawOverride.name -}}
+  {{- $dbSecretName = $rawOverride.name -}}
+  {{- $dbSecretKey = default "DATABASE_URL" $rawOverride.key -}}
+{{- else if $credentialsConfig.enabled -}}
+  {{- $dbSecretName = $credentialsConfig.secretName -}}
+  {{- $dbSecretKey = $credentialsConfig.databaseUrlSecretKey -}}
+  {{- $dbEnvValue = $credentialsConfig.databaseUrlValue -}}
+{{- else -}}
+  {{- fail "initSql.job requires either credentials.autoGenerate, credentials.rds or initSql.databaseUrlSecret.name to be set" -}}
+{{- end -}}
+{{- if and (not $dbSecretKey) (not $dbEnvValue) -}}
+  {{- fail "The credentials configuration must expose a DATABASE_URL entry or composition for initSql.job to run" -}}
+{{- end -}}
+{{- $jobName := default (printf "%s-init-sql" (include "project.name" .)) (index $jobCfg "name") -}}
+{{- $imageRepo := default .Values.postgres.image.repository (dig "image" "repository" $jobCfg nil) -}}
+{{- $imageTag := default .Values.postgres.image.tag (dig "image" "tag" $jobCfg nil) -}}
+{{- $imagePullPolicy := default (default "IfNotPresent" .Values.postgres.image.pullPolicy) (dig "image" "pullPolicy" $jobCfg nil) -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $jobName | quote }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app.kubernetes.io/name: {{ include "project.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+{{- with (index $jobCfg "labels") }}
+    {{- toYaml . | nindent 4 }}
+{{- end }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+{{- with (index $jobCfg "annotations") }}
+    {{- toYaml . | nindent 4 }}
+{{- end }}
+spec:
+  backoffLimit: {{ default 3 (index $jobCfg "backoffLimit") }}
+{{- if (index $jobCfg "activeDeadlineSeconds") }}
+  activeDeadlineSeconds: {{ index $jobCfg "activeDeadlineSeconds" }}
+{{- end }}
+{{- if (index $jobCfg "ttlSecondsAfterFinished") }}
+  ttlSecondsAfterFinished: {{ index $jobCfg "ttlSecondsAfterFinished" }}
+{{- end }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "project.name" . }}
+        job-name: {{ $jobName }}
+{{- with (index $jobCfg "podLabels") }}
+        {{- toYaml . | nindent 8 }}
+{{- end }}
+{{- with (index $jobCfg "podAnnotations") }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+{{- end }}
+    spec:
+      restartPolicy: Never
+{{- if (index $jobCfg "serviceAccountName") }}
+      serviceAccountName: {{ index $jobCfg "serviceAccountName" }}
+{{- end }}
+{{- with (index $jobCfg "securityContext") }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+{{- end }}
+      containers:
+        - name: init-sql
+          image: {{ $imageRepo }}:{{ $imageTag }}
+          imagePullPolicy: {{ $imagePullPolicy | quote }}
+          command:
+            - /bin/sh
+          args:
+            - -c
+            - |
+              set -euo pipefail
+              tmpfile="/tmp/sql-files"
+              find {{ default "/docker-entrypoint-initdb.d" (index $initSqlCfg "mountPath") }} -maxdepth 1 -type f -name '*.sql' | sort > "${tmpfile}"
+              if [ ! -s "${tmpfile}" ]; then
+                echo "No SQL files found in {{ default "/docker-entrypoint-initdb.d" (index $initSqlCfg "mountPath") }}" >&2
+                exit 1
+              fi
+              while IFS= read -r file; do
+                echo "Applying $file"
+                psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$file"
+              done < "${tmpfile}"
+          env:
+            {{- if $credentialsConfig.enabled }}
+              {{- $secretEnvKeys := keys $credentialsConfig.secretKeys | sortAlpha -}}
+              {{- range $envName := $secretEnvKeys }}
+                {{- $secretKey := index $credentialsConfig.secretKeys $envName -}}
+                {{- if and $envName $secretKey }}
+            - name: {{ $envName }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $credentialsConfig.secretName }}
+                  key: {{ $secretKey }}
+                {{- end }}
+              {{- end }}
+              {{- $plainEnvKeys := keys $credentialsConfig.plainEnv | sortAlpha -}}
+              {{- range $envName := $plainEnvKeys }}
+                {{- $envValue := index $credentialsConfig.plainEnv $envName -}}
+                {{- if and $envName $envValue }}
+            - name: {{ $envName }}
+              value: {{ $envValue | quote }}
+                {{- end }}
+              {{- end }}
+            {{- end }}
+            {{- if $dbSecretKey }}
+            - name: {{ $credentialsConfig.databaseUrlEnv }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $dbSecretName }}
+                  key: {{ $dbSecretKey }}
+            {{- else if $dbEnvValue }}
+            - name: {{ $credentialsConfig.databaseUrlEnv }}
+              value: {{ $dbEnvValue | quote }}
+            {{- end }}
+{{- with (index $jobCfg "env") }}
+            {{ toYaml . | nindent 12 }}
+{{- end }}
+{{- with (index $jobCfg "envFrom") }}
+          envFrom:
+            {{ toYaml . | nindent 12 }}
+{{- end }}
+          volumeMounts:
+            - name: {{ default "pg-init" (index $initSqlCfg "volumeName") }}
+              mountPath: {{ default "/docker-entrypoint-initdb.d" (index $initSqlCfg "mountPath") }}
+              readOnly: true
+{{- with (index $jobCfg "resources") }}
+          resources:
+            {{ toYaml . | nindent 12 }}
+{{- end }}
+{{- with (index $jobCfg "nodeSelector") }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+{{- end }}
+{{- with (index $jobCfg "tolerations") }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+{{- end }}
+{{- with (index $jobCfg "affinity") }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+{{- end }}
+      volumes:
+        - name: {{ default "pg-init" (index $initSqlCfg "volumeName") }}
+          configMap:
+            name: {{ default "pg-init-sql" (index $initSqlCfg "configMapName") }}
+            defaultMode: 0444
+{{- $initSqlItems := index $initSqlCfg "items" -}}
+{{- if $initSqlItems }}
+            items:
+{{ range $initSqlItems }}
+              - key: {{ .key | quote }}
+                path: {{ default .key .path | quote }}
+{{- if .mode }}
+                mode: {{ .mode }}
+{{- end }}
+{{- end }}
+{{- else if (index $initSqlCfg "files") }}
+            items:
+{{ range $filename, $_ := (index $initSqlCfg "files") }}
+              - key: {{ $filename | quote }}
+                path: {{ $filename | quote }}
+{{- end }}
+{{- end }}
+{{- end }}

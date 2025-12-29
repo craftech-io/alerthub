@@ -1,0 +1,50 @@
+{{- template "ingress.name" . }}
+{{- $servicePort := .Values.deployment.service.port -}}
+{{ $projectName := include "project.name" . }}
+{{- range $ingress := .Values.deployment.ingress }}
+{{- $pathType := $ingress.pathType }}
+
+---
+
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  {{- if $ingress.nameSuffix }}
+  name: {{ $projectName }}-{{ $ingress.nameSuffix }}
+  {{- else }}
+  name: {{ $projectName }}
+  {{- end }}
+  {{- with $ingress.labels }}
+  labels:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with $ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  namespace: {{ $.Values.global.namespace }}
+spec:
+  ingressClassName: {{ $ingress.ingressClassName }}
+  {{- if $ingress.tls }}
+  tls:
+  {{- range $ingress.tls.hosts }}
+    - hosts:
+        - {{ . | quote }}
+  {{- end }}
+  {{- end }}
+  rules:
+  {{- range $ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+        {{- range (.paths | default (list "/")) }}
+          - path: {{ . }}
+            pathType: {{ $pathType }}
+            backend:
+              service:
+                name: {{ $projectName }}-svc
+                port:
+                  number: {{ $servicePort }}
+        {{- end }}
+  {{- end }}
+{{- end }}

@@ -1,0 +1,266 @@
+{{- if and .Values.deployment.enabled .Values.global.enabled -}}
+{{- include "alerthub.validateCredentialSources" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "project.name" . }}
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    {{- include "deployment.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.deployment.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "deployment.matchLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "deployment.labels" . | nindent 8 }}
+        {{- template "deployment.annotations" . }}
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.deployment.terminationGracePeriodSeconds | default "300" }}
+      serviceAccountName: {{ .Values.deployment.serviceAccount.name | default .Values.global.namespace }}
+
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 1
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app.kubernetes.io/name
+                      operator: In
+                      values:
+                        - {{ include "project.name" . }}
+                topologyKey: kubernetes.io/hostname
+            - weight: 1
+              podAffinityTerm:
+                labelSelector:
+                  matchExpressions:
+                    - key: app.kubernetes.io/name
+                      operator: In
+                      values:
+                        - {{ include "project.name" . }}
+                topologyKey: topology.kubernetes.io/zone
+        {{- with $.Values.deployment.podAntiAffinity }}
+        podAntiAffinity:
+          {{- toYaml . | nindent 6 }}
+        {{- end }}
+        {{- with $.Values.deployment.nodeAffinity }}
+        nodeAffinity:
+          {{- toYaml . | nindent 6 }}
+        {{- end }}
+
+      {{- /* -------- init-sql resolution (simple & safe) -------- */ -}}
+      {{- $initSql := .Values.initSql | default (dict) -}}
+      {{- $initSqlEnabled := (and (kindIs "map" $initSql) (hasKey $initSql "enabled") (index $initSql "enabled")) -}}
+
+      {{- $cred := (include "alerthub.credentialsSecretConfig" . | fromYaml) -}}
+      {{- /* si usás credentials.rds.enabled=true el include debe venir enabled */ -}}
+
+      {{- $mountPath := default "/docker-entrypoint-initdb.d" (index $initSql "mountPath") -}}
+      {{- $volumeName := default "pg-init" (index $initSql "volumeName") -}}
+      {{- $configMapName := default "pg-init-sql" (index $initSql "configMapName") -}}
+      {{- $initSqlItems := index $initSql "items" -}}
+      {{- $initSqlFiles := index $initSql "files" -}}
+
+      {{/* ---- initContainer BLOQUE CORRECTAMENTE POSICIONADO ---- */}}
+      {{- if and $initSqlEnabled $cred.enabled }}
+      initContainers:
+        - name: init-sql
+          image: {{ default .Values.postgres.image.repository "postgres" }}:{{ default .Values.postgres.image.tag "15" }}
+          imagePullPolicy: {{ default .Values.postgres.image.pullPolicy "IfNotPresent" | quote }}
+          command: ["/bin/sh"]
+          args:
+            - -c
+            - |
+              set -euo pipefail
+              echo "Buscando archivos .sql en {{ $mountPath }}"
+              tmpfile="/tmp/sql-files"
+              find -L {{ $mountPath }} -maxdepth 1 -name '*.sql' | sort > "${tmpfile}"
+              if [ ! -s "${tmpfile}" ]; then
+                echo "⚠️ No se encontraron archivos .sql en {{ $mountPath }}"
+                exit 1
+              fi
+              while IFS= read -r file; do
+                echo "Applying $file"
+                psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$file"
+              done < "${tmpfile}"
+          env:
+            {{- $secretEnvKeys := keys $cred.secretKeys | sortAlpha -}}
+            {{- range $envName := $secretEnvKeys }}
+              {{- $secretKey := index $cred.secretKeys $envName -}}
+              {{- if and $envName $secretKey }}
+            - name: {{ $envName }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $cred.secretName }}
+                  key: {{ $secretKey }}
+              {{- end }}
+            {{- end }}
+            {{- $plainEnvKeys := keys $cred.plainEnv | sortAlpha -}}
+            {{- range $envName := $plainEnvKeys }}
+              {{- $envValue := index $cred.plainEnv $envName -}}
+              {{- if and $envName $envValue }}
+            - name: {{ $envName }}
+              value: {{ $envValue | quote }}
+              {{- end }}
+            {{- end }}
+            {{- if $cred.databaseUrlSecretKey }}
+            - name: {{ $cred.databaseUrlEnv }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $cred.secretName }}
+                  key: {{ $cred.databaseUrlSecretKey }}
+            {{- else if $cred.databaseUrlValue }}
+            - name: {{ $cred.databaseUrlEnv }}
+              value: {{ $cred.databaseUrlValue | quote }}
+            {{- else }}
+              {{- fail "Unable to determine DATABASE_URL from credentials configuration" -}}
+            {{- end }}
+          volumeMounts:
+            - name: {{ $volumeName }}
+              mountPath: {{ $mountPath }}
+              readOnly: true
+      {{ end }}
+        {{- /* si montás los SQL, asegurá volumes abajo */ -}}
+
+       containers:
+        - name: {{.Values.deployment.containerName | default "node" }}
+          image: {{ .Values.global.image.repository }}:{{ .Values.global.image.tag }}
+          imagePullPolicy: {{ .Values.global.image.pullPolicy | default "Always" | quote }}
+          {{- with .Values.deployment.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.deployment.commandArgs }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- $credentialsConfig := (include "alerthub.credentialsSecretConfig" . | fromYaml) -}}
+          {{- if or $.Values.deployment.env $credentialsConfig.enabled }}
+          env:
+          {{- with $.Values.deployment.env }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if $credentialsConfig.enabled }}
+            {{- $secretEnvKeys := keys $credentialsConfig.secretKeys | sortAlpha -}}
+            {{- range $envName := $secretEnvKeys }}
+              {{- $secretKey := index $credentialsConfig.secretKeys $envName -}}
+              {{- if and $envName $secretKey }}
+            - name: {{ $envName }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $credentialsConfig.secretName }}
+                  key: {{ $secretKey }}
+              {{- end }}
+            {{- end }}
+            {{- $plainEnvKeys := keys $credentialsConfig.plainEnv | sortAlpha -}}
+            {{- range $envName := $plainEnvKeys }}
+              {{- $envValue := index $credentialsConfig.plainEnv $envName -}}
+              {{- if and $envName $envValue }}
+            - name: {{ $envName }}
+              value: {{ $envValue | quote }}
+              {{- end }}
+            {{- end }}
+            {{- if $credentialsConfig.databaseUrlSecretKey }}
+            - name: {{ $credentialsConfig.databaseUrlEnv }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $credentialsConfig.secretName }}
+                  key: {{ $credentialsConfig.databaseUrlSecretKey }}
+            {{- else if $credentialsConfig.databaseUrlValue }}
+            - name: {{ $credentialsConfig.databaseUrlEnv }}
+              value: {{ $credentialsConfig.databaseUrlValue | quote }}
+            {{- else }}
+              {{- fail "Unable to determine DATABASE_URL from credentials configuration" -}}
+            {{- end }}
+          {{- end }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.deployment.service.port }}
+              protocol: TCP
+          {{ template "deployment.resources" . }}
+          {{- $envFrom := list }}
+          {{- range $.Values.deployment.envFrom }}
+          {{- $envFrom = append $envFrom . }}
+          {{- end }}
+          {{- if $envFrom }}
+          envFrom:
+            {{- toYaml $envFrom | nindent 12 }}
+          {{- end }}
+          {{- if or .Values.deployment.volumeMounts $initSqlEnabled }}
+          volumeMounts:
+          {{- with .Values.deployment.volumeMounts }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if $initSqlEnabled }}
+            - name: {{ $volumeName }}
+              mountPath: {{ $mountPath }}
+              readOnly: true
+          {{- end }}
+          {{- end }}
+          {{- if .Values.deployment.livenessProbe.enabled }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.deployment.livenessProbe.path }}
+              port: {{ .Values.deployment.service.targetPort }}
+            initialDelaySeconds: {{ .Values.deployment.livenessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.deployment.livenessProbe.periodSeconds }}
+          {{- end }}
+          {{- if .Values.deployment.readinessProbe.enabled }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.deployment.readinessProbe.path }}
+              port: {{ .Values.deployment.service.targetPort }}
+            initialDelaySeconds: {{ .Values.deployment.readinessProbe.initialDelaySeconds }}
+            periodSeconds: {{ .Values.deployment.readinessProbe.periodSeconds }}
+          {{- end }}
+          {{- with .Values.deployment.lifecycleHook }}
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  {{- toYaml $.Values.deployment.lifecycleHook.postStartCommand | nindent 16 }}
+          {{- end }}
+      {{- if or .Values.deployment.volumes $initSqlEnabled }}
+      volumes:
+      {{- with .Values.deployment.volumes }}
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if $initSqlEnabled }}
+        - name: {{ $volumeName }}
+          configMap:
+            name: {{ $configMapName }}
+            {{- if $initSqlItems }}
+            items:
+              {{- range $initSqlItems }}
+              - key: {{ .key | quote }}
+                path: {{ default .key .path | quote }}
+                {{- if .mode }}
+                mode: {{ .mode }}
+                {{- end }}
+              {{- end }}
+            {{- else if $initSqlFiles }}
+            items:
+              {{- range $filename, $_ := $initSqlFiles }}
+              - key: {{ $filename | quote }}
+                path: {{ $filename | quote }}
+              {{- end }}
+            {{- end }}
+      {{- end }}
+      {{- end }}
+      {{- with .Values.deployment.securityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.deployment.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.deployment.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

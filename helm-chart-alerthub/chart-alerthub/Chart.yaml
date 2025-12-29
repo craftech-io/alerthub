@@ -1,0 +1,10 @@
+apiVersion: v2
+appVersion: latest
+description: Kubernetes Application Chart
+keywords:
+- alerthub
+maintainers:
+- name: Craftech
+  url: https://craftech.io/
+name: alerthub
+version: 0.0.1
