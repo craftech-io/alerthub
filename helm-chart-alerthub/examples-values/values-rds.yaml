@@ -5,10 +5,13 @@
 
 global:
   enabled: true
-  namespace: prometheus-stack
+  # Namespace where the chart will be installed.
+  namespace: "alerthub"
   image:
-    repository: "xxx.dkr.ecr.us-east-1.amazonaws.com/alerthub"
-    tag: "v0.0.2"
+    # Repository that hosts the Alerthub image.
+    repository: "alerthub"
+    # Tag of the container image to deploy.
+    tag: "0.1.0"
     pullPolicy: IfNotPresent
 
   externalSecrets:
@@ -18,7 +21,7 @@ global:
       list:
         - name: "alerthub"
           refreshInterval: 1h
-          targetSecretName: stg/alerthub/rds
+          targetSecretName: "mgt/alerthub"
 
 credentials:
   autoGenerate:
@@ -27,11 +30,11 @@ credentials:
     enabled: true
     externalSecret:
       enabled: true
-      name: alerthub-sm
+      name: alerthub
       usernameKey: username
       passwordKey: password
       connection:
-        host: "alerthub-test.c12eiu0exfbl.us-east-1.rds.amazonaws.com"
+        host: "alerthub.test.us-east-2.rds.amazonaws.com"
         port: "5432"
         database: "alerthub"
     databaseUrl:
@@ -57,20 +60,17 @@ deployment:
     port: 8080
     targetPort: 8080
 
-  # Ingress exposes the frontend for Excel downloads.
-  ingress:
-    - nameSuffix: alb
-      annotations:
-        alb.ingress.kubernetes.io/group.name: test
-        alb.ingress.kubernetes.io/healthcheck-path: /metrics
-        alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS":443}]'
-        alb.ingress.kubernetes.io/scheme: internal
+  ingress: 
+     - labels: {}
+       annotations:
+        alb.ingress.kubernetes.io/healthcheck-path: '/health'
+        alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
         alb.ingress.kubernetes.io/ssl-redirect: '443'
-        alb.ingress.kubernetes.io/target-type: ip
-
-      hosts:
-        - host: alerthub.test.com
-          paths:
-            - /
-      ingressClassName: "alb"
-      pathType: Prefix
+        alb.ingress.kubernetes.io/scheme: 'internal'
+        alb.ingress.kubernetes.io/target-type: 'ip'
+       hosts:
+         - host: alerthub.test.com
+           paths:
+             - /
+       ingressClassName: "alb
+       pathType: Prefix
