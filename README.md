@@ -43,6 +43,7 @@ Ideal para:
 
 ---
 
+# Indice
 
 - [Características principales](#características-principales)
 - [Estructura del proyecto](#estructura-del-proyecto)
@@ -255,7 +256,11 @@ Esta guía resume las columnas disponibles en `alert_events` tras el proceso de 
 
 ### Ejemplos de configuración de alertas en Grafana
 
-Cuando definas una alerta en Grafana, asegúrate de incluir en la sección de labels todos los campos que esperas consumir desde Alerthub:
+Alerthub **solo puede indexar y exponer en dashboards** los labels que existen en la alerta de Grafana (con la única excepción de `cluster`, que puede completarse vía `CLUSTER_NAME` si no llega). Por eso, al definir una alerta, se debe incluir explícitamente en `labels` los campos que después querés usar para filtrar, agrupar y auditar.
+
+#### Ejemplo recomendado (labels completos y útiles para dashboards)
+
+Este ejemplo incluye los labels típicos de operación en Kubernetes para que luego puedas filtrar por `cluster`, `namespace`, `pod` y `severity` desde Grafana/SQL:
 
 ```yaml
 apiVersion: 1
@@ -273,8 +278,11 @@ groups:
         annotations:
           summary: "Uso de CPU sobre el umbral"
 ```
+Resultado: el evento queda almacenado con esas claves y Alerthub puede proyectarlas como columnas y variables de dashboard.
 
-En cambio, si omites alguno de esos labels, Grafana no los incluirá en el webhook y, por ende, Alerthub tampoco podrá almacenarlos ni exponerlos en dashboards o consultas:
+#### Ejemplo incompleto (labels mínimos: se pierde capacidad de filtro)
+
+Si omitís labels importantes, Grafana no los enviará en el webhook y Alerthub no podrá materializarlos ni usarlos para filtros posteriores:
 
 ```yaml
 apiVersion: 1
@@ -290,28 +298,146 @@ groups:
           summary: "Uso de CPU sobre el umbral"
 ```
 
-El segundo ejemplo seguirá ingresando a Alerthub, pero al faltar `cluster`, `namespace` o `pod` no será posible filtrarlo por esos campos más adelante. Verifica tus reglas de Grafana para garantizar que cada alerta envíe las etiquetas necesarias.
+El segundo ejemplo seguirá ingresando a Alerthub, pero al faltar `cluster`, `namespace` o `pod` no será posible filtrarlo por esos campos en los dashboard. Verifica tus reglas de Grafana para garantizar que cada alerta envíe las etiquetas necesarias.
 
 ### Gestión de labels que aún no existen como columnas
 
-Cuando un label empieza a utilizarse en dashboards o consultas tienes dos caminos:
+Alerthub almacena todos los labels en `alert_events.labels` (JSONB). Por defecto, **la recomendación es consultar el JSONB directamente** y evitar crear nuevas columnas, ya que agregar columnas implica **cambios de esquema/migraciones** y mayor costo operativo (especialmente en entornos productivos o bases gestionadas como RDS).
 
-1. **Declarar una columna generada en `alert_events`** siguiendo los pasos del archivo [`documentacion/README.md`](documentacion/README.md). Esta opción es ideal cuando el filtro será frecuente o necesita un índice dedicado, ya que materializa el valor en una columna `text` y permite añadir índices B-Tree o compuestos sin depender de operadores JSONB.
-2. **Consultar el JSONB `labels` directamente** usando expresiones como `labels->>'mi_label'`. Es más flexible para exploraciones esporádicas o labels raros, pero cada consulta tendrá que deserializar el JSON y no podrá aprovechar índices específicos salvo un índice GIN genérico.
+Cuando aparece un label nuevo que querés usar en dashboards o consultas, tenés dos opciones:
 
-En resumen, crea una columna generada cuando el label se empleará con regularidad, afectará dashboards críticos o requerirá índices adicionales (ten en cuenta que añadirla implica una migración). Para verificaciones puntuales, scripts ad-hoc o labels experimentales, basta con operar sobre `labels->>'clave'` sin tocar el esquema.
+#### 1) Consultar `labels` (JSONB) directamente (**recomendado**)
 
-## Pasos para exponer un nuevo label como columna generada
+Usá expresiones como:
+
+- `labels->>'mi_label'`
+- `labels ? 'mi_label'` (verificar existencia)
+- `labels @> '{"mi_label":"valor"}'::jsonb` (match exacto)
+
+Ventajas:
+- No requiere modificar la base (sin migraciones).
+- Es ideal para labels experimentales, poco frecuentes o específicos de algunos equipos/servicios.
+- Permite iterar rápido sobre dashboards sin tocar el schema.
+
+Consideraciones:
+- Puede ser menos eficiente para filtros muy usados, porque la consulta opera sobre JSONB.
+- Podés mitigar esto con un **índice GIN** sobre `labels` (si aplica a tu caso) para acelerar búsquedas `@>`.
+
+##### Ejemplos usando `labels` (JSONB)
+
+1. **Segmentar por etiquetas no materializadas y exigir su presencia**
+
+   ```sql
+   SELECT rule_name,
+          labels->>'environment' AS environment,
+          labels->>'team'        AS owning_team,
+          count(*)               AS total_eventos
+   FROM alert_events
+   WHERE status = 'firing'
+     AND labels->>'environment' IN ('prod', 'staging')
+     AND labels ? 'team'
+   GROUP BY rule_name, environment, owning_team
+   ORDER BY total_eventos DESC;
+   ```
+
+   Devuelve un ranking de reglas activas, mostrando el entorno (`environment`) y el equipo (`team`) obtenidos directamente del JSON. La cláusula `labels ? 'team'` garantiza que solo se incluyan filas con esa etiqueta.
+
+2. **Buscar coincidencias exactas dentro del JSON**
+
+   ```sql
+   SELECT event_id,
+          rule_name,
+          starts_at,
+          labels->>'service' AS service,
+          labels
+   FROM alert_events
+   WHERE labels @> '{"service":"payments","tier":"critical"}'::jsonb
+   ORDER BY starts_at DESC
+   LIMIT 20;
+   ```
+
+   Obtiene los 20 eventos más recientes cuya carga de etiquetas contiene exactamente `service=payments` y `tier=critical`, devolviendo tanto columnas derivadas como el JSON completo para análisis rápido.
+
+##### Ejemplos usando `category`
+
+1. **Estado actual por categoría `nodepool`**
+
+   ```sql
+   SELECT nodepool,
+          count(*) AS firing_events,
+          min(starts_at) AS oldest_open_event
+   FROM alert_events
+   WHERE status = 'firing'
+     AND category = 'nodepool'
+   GROUP BY nodepool
+   ORDER BY firing_events DESC;
+   ```
+
+   Resume cuántas alertas de categoría `nodepool` están abiertas por pool y desde cuándo existe la más antigua.
+
+2. **Detectar episodios marcados como `nodata`**
+
+   ```sql
+   SELECT event_id,
+          rule_name,
+          starts_at,
+          ends_at,
+          labels->>'datasource' AS datasource_hint
+   FROM alert_events
+   WHERE category = 'nodata'
+   ORDER BY starts_at DESC;
+   ```
+
+   Lista eventos reclasificados como `nodata`, junto con una pista del `datasource` extraída del JSON de labels.
+
+
+### 2) Crear una columna generada en `alert_events` (solo si está justificado)
+
+Materializar un label como columna (por ejemplo `team`, `owner`, `service`) **puede** ser útil, pero se recomienda hacerlo **solo cuando el beneficio operativo o de performance lo justifique**, ya que implica cambios de esquema y mantenimiento adicional.
+
+#### Cuándo conviene (casos típicos)
+
+- El label se usa en **dashboards críticos** y con **alto tráfico** (muchas consultas / refresh frecuente).
+- Necesitás **índices B-Tree** o **índices compuestos** (por ejemplo `cluster + namespace + owner`) para acelerar filtros comunes.
+- Querés simplificar queries repetitivas y evitar depender de expresiones JSONB en cada panel.
+
+#### Costos / implicancias
+
+- Requiere **modificar el esquema** (migración).
+- Debe mantenerse **alineado entre entornos** (local / Helm / producción) para evitar drift.
+- Aumenta la **superficie de mantenimiento** (índices, compatibilidad, upgrades, troubleshooting).
+
+> Recomendación: antes de crear columnas, evaluar si un **índice por expresión** sobre `labels->>'mi_label'` resuelve el problema sin tocar el modelo.
+
+---
+
+#### Pasos para exponer un nuevo label como columna generada
 
 1. Edita [`deploy/local/db-init/010_events.sql`](../deploy/local/db-init/010_events.sql):
-   - Añade la nueva columna generada dentro del bloque `CREATE TABLE ... alert_events` siguiendo el patrón `nombre_label text GENERATED ALWAYS AS ((labels->>'nombre_label')) STORED,`.
-   - En el bloque `-- Asegurar columnas GENERADAS...` agrega la sentencia `ALTER TABLE alert_events ADD COLUMN IF NOT EXISTS nombre_label text GENERATED ALWAYS AS ((labels->>'nombre_label')) STORED;` para cubrir migraciones en tablas existentes.
-2. Replica exactamente las mismas líneas en `helm/chart-alerthub/templates/init-sql-configmap.yaml`, dentro de la sección `010_events.sql`, asegurándote de respetar la indentación del bloque YAML.
-3. Si necesitas que la nueva columna sea filtrable en dashboards o consultas frecuentes, revisa si hace falta añadir un índice dedicado (ver nota más abajo) y declara la sentencia en ambos scripts (`deploy/local/db-init/010_events.sql` y `helm/chart-alerthub/templates/init-sql-configmap.yaml`).
+   - Dentro del bloque `CREATE TABLE ... alert_events`, agrega la columna siguiendo este patrón:
+     - `nombre_label text GENERATED ALWAYS AS ((labels->>'nombre_label')) STORED,`
+   - En el bloque `-- Asegurar columnas GENERADAS...`, agrega también:
+     - `ALTER TABLE alert_events ADD COLUMN IF NOT EXISTS nombre_label text GENERATED ALWAYS AS ((labels->>'nombre_label')) STORED;`
+     Esto garantiza compatibilidad cuando la tabla ya existe.
 
-> **Nota sobre índices dedicados**: cuando se espera filtrar habitualmente por el nuevo label, incluye en los dos scripts la sentencia `CREATE INDEX IF NOT EXISTS ix_events_<label> ON alert_events (<label>);` (reemplaza `<label>` por el nombre real). Esto evita escaneos completos al construir dashboards.
+2. Replica exactamente las mismas líneas en:
+   - `helm/chart-alerthub/templates/init-sql-configmap.yaml`
+   Dentro de la sección `010_events.sql`, respetando la indentación YAML.
 
-## Ejemplo completo: label `owner`
+3. Si el nuevo label será filtrado con frecuencia, agrega un índice dedicado en ambos scripts:
+   - `deploy/local/db-init/010_events.sql`
+   - `helm/chart-alerthub/templates/init-sql-configmap.yaml`
+
+> **Nota sobre índices dedicados**: cuando se espera filtrar habitualmente por el nuevo label, agrega:
+>
+> ```sql
+> CREATE INDEX IF NOT EXISTS ix_events_<label> ON alert_events (<label>);
+> ```
+>
+> Reemplaza `<label>` por el nombre real de la columna. Esto evita escaneos completos al construir dashboards.
+
+
+##### Ejemplo completo: label `owner`
 
 Sustituye `owner` y `'plataforma'` por el nombre del label y el valor real que quieras documentar.
 
@@ -336,11 +462,11 @@ WHERE owner = 'plataforma';
 ```
 
 
-### Ejemplos de consultas sobre `alert_events`
+#### Ejemplos de consultas sobre `alert_events`
 
 Estos fragmentos ilustran cómo combinar los campos derivados y el JSON original de etiquetas. Cada bloque mantiene el formato SQL listo para copiar y ejecutar.
 
-## Consultas combinando filtros
+#### Consultas combinando filtros
 
 1. **Alertas abiertas en las últimas 24 horas por namespace y severidad**
 
@@ -376,69 +502,3 @@ Estos fragmentos ilustran cómo combinar los campos derivados y el JSON original
 
    Lista cada evento activo relacionado con la cola `payments`, mostrando la regla que disparó, su categoría y el entorno almacenado en el JSON de labels.
 
-## Ejemplos usando `labels` (JSONB)
-
-1. **Segmentar por etiquetas no materializadas y exigir su presencia**
-
-   ```sql
-   SELECT rule_name,
-          labels->>'environment' AS environment,
-          labels->>'team'        AS owning_team,
-          count(*)               AS total_eventos
-   FROM alert_events
-   WHERE status = 'firing'
-     AND labels->>'environment' IN ('prod', 'staging')
-     AND labels ? 'team'
-   GROUP BY rule_name, environment, owning_team
-   ORDER BY total_eventos DESC;
-   ```
-
-   Devuelve un ranking de reglas activas, mostrando el entorno (`environment`) y el equipo (`team`) obtenidos directamente del JSON. La cláusula `labels ? 'team'` garantiza que solo se incluyan filas con esa etiqueta.
-
-2. **Buscar coincidencias exactas dentro del JSON**
-
-   ```sql
-   SELECT event_id,
-          rule_name,
-          starts_at,
-          labels->>'service' AS service,
-          labels
-   FROM alert_events
-   WHERE labels @> '{"service":"payments","tier":"critical"}'::jsonb
-   ORDER BY starts_at DESC
-   LIMIT 20;
-   ```
-
-   Obtiene los 20 eventos más recientes cuya carga de etiquetas contiene exactamente `service=payments` y `tier=critical`, devolviendo tanto columnas derivadas como el JSON completo para análisis rápido.
-
-## Ejemplos usando `category`
-
-1. **Estado actual por categoría `nodepool`**
-
-   ```sql
-   SELECT nodepool,
-          count(*) AS firing_events,
-          min(starts_at) AS oldest_open_event
-   FROM alert_events
-   WHERE status = 'firing'
-     AND category = 'nodepool'
-   GROUP BY nodepool
-   ORDER BY firing_events DESC;
-   ```
-
-   Resume cuántas alertas de categoría `nodepool` están abiertas por pool y desde cuándo existe la más antigua.
-
-2. **Detectar episodios marcados como `nodata`**
-
-   ```sql
-   SELECT event_id,
-          rule_name,
-          starts_at,
-          ends_at,
-          labels->>'datasource' AS datasource_hint
-   FROM alert_events
-   WHERE category = 'nodata'
-   ORDER BY starts_at DESC;
-   ```
-
-   Lista eventos reclasificados como `nodata`, junto con una pista del `datasource` extraída del JSON de labels.
