@@ -1,22 +1,22 @@
-# 📊 Grafana Dashboards for PostgreSQL Alerting Data
+# 📊 Dashboards de Grafana para datos de alertas en PostgreSQL
 
-This repository provides reusable Grafana dashboards designed to visualize alert data stored in a PostgreSQL database used by Grafana Alerting.
-
----
-
-## 🧠 Background
-
-When using **Grafana Alerting** with **PostgreSQL** as the data storage backend, Grafana stores alert lifecycle information across **three main tables** within the `public` schema:
-
-- `alert_events`: stores each firing/resolved alert event.
-- `alert_episodes`: groups repeated alert events for the same rule.
-- `alert_state`: represents the current status of active alerts.
-
-This setup allows building powerful dashboards to analyze alert history, detect patterns, and improve alert quality.
+Este repositorio incluye dashboards reutilizables de **Grafana** diseñados para visualizar y analizar alertas almacenadas en una base de datos **PostgreSQL** (usada como backend de persistencia para eventos de **Grafana Alerting**).
 
 ---
 
-## 📂 Folder Structure
+## 🧠 Contexto
+
+Cuando se utiliza **Grafana Alerting** con **PostgreSQL** como almacenamiento, Grafana registra el ciclo de vida de las alertas en **tres tablas principales** dentro del esquema `public`:
+
+- `alert_events`: almacena cada evento de alerta (por ejemplo `firing` y `resolved`).
+- `alert_episodes`: agrupa eventos repetidos de una misma alerta/regla a lo largo del tiempo.
+- `alert_state`: representa el estado actual de las alertas activas (lo “vigente” en este momento).
+
+Con esta estructura es posible construir dashboards potentes para **auditar historial**, **detectar patrones**, y **mejorar la calidad de alertas** (ruido vs señal) a partir de datos reales.
+
+---
+
+## 📂 Estructura de Carpetas
 
 ```plaintext
 dashboard-grafana/
@@ -38,11 +38,11 @@ dashboard-grafana/
 ## 📋 Dashboard Overviews
 
 ### 1️⃣ Tables Inspector Dashboard
-A dashboard showing all columns of the three PostgreSQL alert tables. Useful to understand how Grafana Alerting stores data.
+Un dashboard que muestra todas las columnas de las tres tablas de alertas en PostgreSQL. Es útil para entender cómo Grafana Alerting almacena los datos.
 
 ![Captura del dashboard Tables Inspector](./examples-screenshot/tables-inspector.png)
 
-📎 **Tip: Inspect Available Tables and Columns**
+📎 **Tip: tablas y columnas disponibles**
 
 **List tables:**
 
@@ -60,7 +60,7 @@ WHERE table_name = 'alert_events';
 ```
 
 ### 2️⃣ Full Alert History
-This dashboard displays all alert events without any filtering. It's ideal for auditing alerts across all namespaces and labels.
+Este dashboard muestra todos los eventos de alerta sin aplicar ningún tipo de filtro. Es ideal para auditar alertas a través de todos los namespaces y labels.
 
 ![Captura del dashboard Full Alert History](./examples-screenshot/full-alert-history.png)
 
@@ -83,10 +83,10 @@ LIMIT 50;
 
 ```
 
-### 3️⃣ Exclude Alerts with Specific Labels (e.g., `queue`)
+### 3️⃣ Excluir alertas con labels específicos (por ejemplo, `queue`)
 
-This dashboard shows all alerts **except** those that include the `queue` label.  
-It's useful when you want to analyze alert history but ignore alerts related to specific systems (e.g., queuing systems or async pipelines).
+Este dashboard muestra todas las alertas **excepto** aquellas que incluyen el label `queue`.  
+Es útil cuando querés analizar el historial de alertas pero **ignorando** las relacionadas a ciertos sistemas (por ejemplo colas de mensajería o pipelines asíncronos).
 
 📸 **Preview:**
 
@@ -94,12 +94,12 @@ It's useful when you want to analyze alert history but ignore alerts related to 
 
 🔗 **Dashboard JSON:** `alert-history-without-queue.json`
 
-📄 **Query Logic Explained:**
+📄 **Lógica de la consulta (Query) explicada:**
 
-- `queue IS NULL`: filters out any alerts that **include** the `queue` label.
-- `DISTINCT ON (fingerprint)`: groups multiple repeated alerts (episodes) by their fingerprint, keeping only the most recent event.
-- The use of `COALESCE(NULLIF(nodepool, ''), deployment)` allows flexibility between labels depending on which is present.
-- The filters `${rule_name}` and `${deployment}` are optional variables you can control from the dashboard UI.
+- `queue IS NULL`: excluye las alertas que **incluyen** el label `queue`.
+- `DISTINCT ON (fingerprint)`: agrupa alertas repetidas (episodios) por su `fingerprint`, conservando solo el evento más reciente.
+- El uso de `COALESCE(NULLIF(nodepool, ''), deployment)` permite flexibilidad entre labels, utilizando el que esté presente.
+- Los filtros `${rule_name}` y `${deployment}` son variables opcionales que podés controlar desde la UI del dashboard.
 
 📄 **SQL Query:**
 
@@ -120,10 +120,10 @@ WHERE status = 'firing'
   AND deployment IS NOT NULL;
 ```
 
-### 4️⃣ Only Show Alerts that Include a Specific Label (e.g., `queue`)
+### 4️⃣ Mostrar solo alertas que incluyan un label específico (por ejemplo, `queue`)
 
-This dashboard shows only alerts that **do** contain the `queue` label.  
-It’s ideal for monitoring or debugging queue-specific issues independently from the rest of the alerting noise.
+Este dashboard muestra únicamente las alertas que **sí** contienen el label `queue`.  
+Es ideal para monitorear o depurar problemas específicos de colas de mensajería, aislándolos del resto del “ruido” de alertas.
 
 📸 **Preview:**
 
@@ -131,12 +131,13 @@ It’s ideal for monitoring or debugging queue-specific issues independently fro
 
 🔗 **Dashboard JSON:** `only-queue-alerts.json`
 
-📄 **Query Logic Explained:**
+📄 **Lógica de la consulta (Query) explicada:**
 
-- `queue IS NOT NULL`: selects only alerts that include the `queue` label.
-- `DISTINCT ON (fingerprint)`: ensures that only the most recent alert event is shown per fingerprint.
-- `COALESCE(NULLIF(nodepool, ''), deployment)` makes the query flexible in case either `nodepool` or `deployment` is used.
-- `${rule_name}` and `${deployment}` are dashboard variables that allow filtering results interactively.
+- `queue IS NOT NULL`: selecciona solo las alertas que incluyen el label `queue`.
+- `DISTINCT ON (fingerprint)`: asegura que se muestre únicamente el evento más reciente por cada `fingerprint`.
+- `COALESCE(NULLIF(nodepool, ''), deployment)` vuelve la consulta flexible en caso de que se use `nodepool` o `deployment`.
+- `${rule_name}` y `${deployment}` son variables del dashboard que permiten filtrar resultados de forma interactiva.
+
 
 📄 **SQL Query:**
 
@@ -158,9 +159,10 @@ WHERE status = 'firing'
 ```
 
 
-## 💡 Use Cases & Ideas
+## 💡 Casos de uso e ideas
 
-- Explore historical alerts grouped by label, namespace, team, or service.
-- Identify noisy alerts using the `total_fires` field from `alert_state`.
-- Create dashboards filtered by severity (`labels.severity`) or source cluster.
-- Cross-reference alert fingerprint with logs or traces.
+- Explorar alertas históricas agrupadas por label, namespace, equipo (`team`) o servicio (`service`).
+- Identificar alertas ruidosas usando el campo `total_fires` de `alert_state`.
+- Crear dashboards filtrados por severidad (`labels.severity`) o por clúster de origen.
+- Cruzar el `fingerprint` de una alerta con logs (Loki) o trazas (Tempo) para acelerar el análisis.
+

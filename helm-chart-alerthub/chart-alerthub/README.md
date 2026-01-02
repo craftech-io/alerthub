@@ -1,101 +1,84 @@
-# Alerthub Helm Chart
+# Chart de Helm de Alerthub
 
-This chart deploys all Alerthub components on Kubernetes: the API Deployment,
-its Service/Ingress, optional PostgreSQL, and helper jobs for schema
-initialization. Use the examples in [`../examples-values/`](../examples-values/)
-as starting points and tune the values to match your environment.
+Este chart despliega todos los componentes necesarios para ejecutar **Alerthub** en Kubernetes:
 
-## Prerequisites
+- **API** (Deployment) y su **Service**
+- **Ingress** opcional para exponer el servicio hacia afuera
+- **PostgreSQL interna (opcional)** (cuando querés una instalación “todo en uno”)
+- **PostgreSQL externa (opcional)** cuando querés una instalación con una base de datos externa
+- Componentes auxiliares para **inicializar el esquema** de la base (SQL bootstrap / migraciones)
+
+Para empezar rápido, usá los ejemplos de `../examples-values/` como base y ajustá los valores según tu entorno (Grafana Managed vs Self-hosted, Postgres embebido vs RDS, Ingress, etc.).
+
+
+## Prerequisitos
 
 - Helm 3.8 or newer
 - Kubernetes 1.23+ (Ingress controller required if you expose the API)
-- Access to a registry that hosts the Alerthub and PostgreSQL container images
+
 
 ## Quick start
 
-1. Copy an example values file and adjust it to your needs:
+1. Copiá un archivo de valores de ejemplo y adaptalo a tu entorno:
 
    ```bash
    cp ../examples-values/values-grafana-managed.yaml my-values.yaml
    $EDITOR my-values.yaml
    ```
 
-2. Install the chart:
+2. Instalá el chart en el namespace que elijas:
 
    ```bash
    helm install alerthub ./chart-alerthub -f my-values.yaml \
      --namespace alerthub-demo --create-namespace
    ```
 
-## Choosing how to provide credentials
+## Cómo elegir el flujo de credenciales
 
-Alerthub supports three credential flows. Pick the one that matches your
-infrastructure and disable the others.
+Alerthub soporta **tres formas** de manejar credenciales. Elegí la que mejor se adapte a tu infraestructura y **deshabilitá las demás** para evitar configuraciones redundantes.
 
-### 1) Auto-generated credentials (built-in PostgreSQL)
+### 1) Credenciales autogeneradas (PostgreSQL embebido)
 
-- Enable `credentials.autoGenerate.enabled` (default in `values-grafana-managed.yaml`
-  and `values-grafana-selfhosted.yaml`). The chart renders a Secret with:
-  - PostgreSQL credentials: `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`
-  - HTTP Basic credentials for Grafana: `AUTH_BASIC_USER`, `AUTH_BASIC_PASS`
-- Pair this with `postgres.enabled: true` to run the bundled PostgreSQL
-  StatefulSet.
-- Override `credentials.autoGenerate.secretName` to reuse an existing Secret
-  name, or tweak password lengths under `credentials.autoGenerate.postgres` and
-  `.basicAuth`.
+- Habilitá `credentials.autoGenerate.enabled` (por defecto en `values-grafana-managed.yaml`
+  y `values-grafana-selfhosted.yaml`). El chart genera un **Secret** con:
+  - Credenciales de PostgreSQL: `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`
+  - Credenciales HTTP Basic para Grafana: `AUTH_BASIC_USER`, `AUTH_BASIC_PASS`
+- Usalo junto con `postgres.enabled: true` para desplegar el PostgreSQL embebido (StatefulSet) incluido en el chart.
+- Podés sobrescribir `credentials.autoGenerate.secretName` para reutilizar el nombre de un Secret existente, o ajustar longitudes/valores de contraseñas en `credentials.autoGenerate.postgres` y `.basicAuth`.
 
-### 2) External Secret with username/password (RDS-style)
+### 2) Secret externo con usuario/contraseña (estilo RDS)
 
-- Use when the database credentials live in an external secret store and you
-  only have `username` and `password`.
-- Set `credentials.rds.enabled: true` and `credentials.rds.externalSecret.enabled:
-  true`. Provide:
-  - `credentials.rds.externalSecret.name`: existing Kubernetes Secret that holds
-    `username` and `password`
-  - `credentials.rds.externalSecret.connection`: non-sensitive details (`host`,
-    `port`, `database`) used to assemble `DATABASE_URL` inside the pod
-- The chart wires the Secret into the Deployment, injects the individual fields
-  as env vars, and builds `DATABASE_URL` from them at runtime.
-- Disable `postgres.enabled` to avoid deploying the bundled database.
-- Example: [`values-rds.yaml`](../examples-values/values-rds.yaml).
+- Usalo cuando las credenciales de base están en un **secreto externo** y solo disponés de `username` y `password`.
+- Configurá `credentials.rds.enabled: true` y `credentials.rds.externalSecret.enabled: true`. Definí:
+  - `credentials.rds.externalSecret.name`: Secret existente en Kubernetes que contiene `username` y `password`
+  - `credentials.rds.externalSecret.connection`: datos no sensibles (`host`, `port`, `database`) usados para armar `DATABASE_URL` dentro del pod
+- El chart conecta ese Secret al Deployment, inyecta los campos individuales como variables de entorno y construye `DATABASE_URL` en tiempo de ejecución.
+- Deshabilitá `postgres.enabled` para evitar desplegar la base embebida.
+- Ejemplo: [`values-rds.yaml`](../examples-values/values-rds.yaml).
 
-### 3) Inline `DATABASE_URL`
+### 3) `DATABASE_URL` inline
 
-- Use when you already have the full connection string.
-- Set `credentials.rds.enabled: true`, `credentials.rds.databaseUrl.enabled: true`
-  and provide `credentials.rds.databaseUrl.databaseUrl`.
-- The chart creates a Secret with `DATABASE_URL` and injects only that env var
-  into the Deployment (no per-field env vars are added).
-- Disable `postgres.enabled` to skip the bundled database.
-- Example: [`values-rds-inline.yaml`](../examples-values/values-rds-inline.yaml).
+- Usalo cuando ya tenés la cadena de conexión completa.
+- Configurá `credentials.rds.enabled: true`, `credentials.rds.databaseUrl.enabled: true`
+  y definí `credentials.rds.databaseUrl.databaseUrl`.
+- El chart crea un Secret con `DATABASE_URL` e inyecta únicamente esa variable en el Deployment (no se agregan variables por campo).
+- Deshabilitá `postgres.enabled` para omitir la base embebida.
+- Ejemplo: [`values-rds-inline.yaml`](../examples-values/values-rds-inline.yaml).
 
-## Database initialization
+## Inicialización de base de datos
 
-- `initSql.enabled` mounts a ConfigMap with the SQL bootstrap files (baseline is
-  embedded in the chart) and adds an init container to apply them. Override the
-  file list under `initSql.files` when you bring your own migrations.
-- To reuse an existing Secret that already exposes `DATABASE_URL`, point
-  `initSql.databaseUrlSecret.name` to it.
-- You can re-enable the legacy post-install Job via `initSql.job.enabled` when
-  you prefer to run migrations outside the main pod.
+- `initSql.enabled` monta un ConfigMap con los archivos SQL de bootstrap (incluidos por defecto en el chart) y agrega un init container para aplicarlos. Si traés tus propias migraciones, podés sobrescribir la lista en `initSql.files`.
+- Para reutilizar un Secret existente que ya expone `DATABASE_URL`, apuntá `initSql.databaseUrlSecret.name` a ese Secret.
+- Podés reactivar el Job legacy post-install con `initSql.job.enabled` si preferís ejecutar migraciones por fuera del pod principal.
 
-## Ingress and service exposure
+## Ingress y exposición del servicio
 
-- `deployment.ingress` is a list, so you can declare multiple rules. Each entry
-  supports `annotations`, `hosts`, `ingressClassName`, and `pathType` (default
-  is `Prefix` in the examples).
-- `postgres.service.loadBalancer.enabled` flips the PostgreSQL Service type to
-  `LoadBalancer`; otherwise it stays `ClusterIP`.
+- `deployment.ingress` es una lista, por lo que podés declarar múltiples reglas. Cada entrada soporta `annotations`, `hosts`, `ingressClassName` y `pathType` (por defecto `Prefix` en los ejemplos).
+- `postgres.service.loadBalancer.enabled` cambia el Service de PostgreSQL a tipo `LoadBalancer`; si está deshabilitado, se mantiene como `ClusterIP`.
 
-## Files at a glance
+## Archivos relevantes
 
-- [`values.yaml`](./values.yaml): full list of available settings and defaults.
-- [`../examples-values/values-grafana-managed.yaml`](../examples-values/values-grafana-managed.yaml):
-  everything enabled with auto-generated credentials and bundled PostgreSQL.
-- [`../examples-values/values-grafana-selfhosted.yaml`](../examples-values/values-grafana-selfhosted.yaml):
-  similar to the managed example but ready to integrate with your own ingress
-  settings.
-- [`../examples-values/values-rds.yaml`](../examples-values/values-rds.yaml):
-  RDS/external database using an ExternalSecret with username/password.
-- [`../examples-values/values-rds-inline.yaml`](../examples-values/values-rds-inline.yaml):
-  RDS/external database with an inline `DATABASE_URL`.
+- [`values.yaml`](./values.yaml): lista completa de opciones disponibles y valores por defecto.
+- [`../examples-values/values-postgres-internal.yaml`](../examples-values/values-postgres-internal.yaml):ejemplo con credenciales autogeneradas y PostgreSQL embebido.
+- [`../examples-values/values-rds.yaml`](../examples-values/values-rds.yaml):base externa (RDS) usando un Secret existente con usuario/contraseña.
+

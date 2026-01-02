@@ -8,7 +8,7 @@ global:
     # Repository that hosts the Alerthub image.
     repository: "alerthub"
     # Tag of the container image to deploy.
-    tag: "0.0.1"
+    tag: "0.1.0"
     pullPolicy: IfNotPresent
 
 credentials:
