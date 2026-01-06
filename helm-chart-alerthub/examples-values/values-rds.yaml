@@ -72,5 +72,5 @@ deployment:
          - host: alerthub.test.com
            paths:
              - /
-       ingressClassName: "alb
+       ingressClassName: "alb"
        pathType: Prefix
