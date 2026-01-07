@@ -4,14 +4,20 @@
 
 **Alerthub** es un servicio escrito en Go que recibe los webhooks de alerta generados por **Grafana Alerting**, los normaliza y los almacena en una base de datos PostgreSQL.
 
-Su objetivo es convertirse en el **hub central de observabilidad** para tu equipo, permitiéndoles consultar, analizar y reportar el estado de las alertas desde:
+Su objetivo es convertirse en el **hub central de alertas** para tu equipo, permitiéndoles consultar, analizar y reportar el estado de las alertas desde:
 
 - un archivo Excel para reportería,
 - o dashboards interactivos en Grafana.
 
 Cada alerta se procesa bajo un modelo unificado, se le asigna un **fingerprint consistente**, y se registra junto con su estado (abierta o cerrada), permitiendo trazabilidad completa del ciclo de vida de la alerta.
 
----
+
+
+## Arquitectura
+Alerthub se ubica entre **Grafana Alerting** y **PostgreSQL** para convertir eventos de alerta en un historial consultable. Grafana envía eventos (`firing` / `resolved`) mediante un *contact point* (tipo **Alertmanager**) hacia Alerthub; el servicio recibe el payload, lo normaliza, genera un `fingerprint` y persiste el ciclo de vida en PostgreSQL. Luego esa información se consume desde dashboards de Grafana o exportaciones para reportería.
+
+
+![Captura de la arquitectura](./helm-chart-alerthub/examples-service/arquitectura.png)
 
 ## 🧭 Navegación
 
