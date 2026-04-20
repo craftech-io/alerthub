@@ -20,6 +20,7 @@ FROM gcr.io/distroless/base-debian12:debug
 WORKDIR /app
 COPY --from=build /out/alerthub /app/alerthub
 COPY --from=build /src/web/static /app/web/static
+COPY --from=build /src/migrations /app/migrations
 
 # puerto del server
 EXPOSE 8080

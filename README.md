@@ -4,7 +4,7 @@
 
 **Alerthub** es un servicio escrito en Go que recibe los webhooks de alerta generados por **Grafana Alerting**, los normaliza y los almacena en una base de datos PostgreSQL.
 
-Su objetivo es convertirse en el **hub central de alertas** para tu equipo, permitiéndoles consultar, analizar y reportar el estado de las alertas desde:
+Su objetivo es convertirse en el **hub central de observabilidad** para tu equipo, permitiéndoles consultar, analizar y reportar el estado de las alertas desde:
 
 - un archivo Excel para reportería,
 - o dashboards interactivos en Grafana.
@@ -19,12 +19,33 @@ Alerthub se ubica entre **Grafana Alerting** y **PostgreSQL** para convertir eve
 
 ![Captura de la arquitectura](./helm-chart-alerthub/examples-service/arquitectura.png)
 
+
 ## 🧭 Navegación
 
 ### 🔍 Alerthub UI
-Una pequeña interfaz para visualizar las alertas recibidas directamente desde el navegador.
+Interfaz principal para visualizar alertas recibidas en tiempo real desde el navegador.
+
+**Ruta:** `/`
 
 ![Captura del front](./helm-chart-alerthub/examples-service/front.png)
+
+---
+
+### 🔎 Alert Center
+Centro de búsqueda y análisis de alertas históricas, con filtros rápidos y búsqueda personalizada por regla, estado, namespace, deployment o pod.
+
+**Ruta:** `/alerts`
+
+![Captura del Alert Center](./helm-chart-alerthub/examples-service/alert-center.png)
+
+---
+
+### ⚙️ Admin Panel
+Panel de administración para tareas operativas y correcciones manuales cuando una alerta queda en estado `firing` por falta de evento `resolved` desde Grafana/Alertmanager.
+
+**Ruta:** `/admin`
+
+![Captura del Admin Panel](./helm-chart-alerthub/examples-service/admin.png)
 
 ---
 
@@ -88,7 +109,7 @@ Ideal para:
 - `internal/store`: acceso a la base de datos y operaciones de estado.
 - `pkg/models`: estructuras compartidas entre los paquetes.
 - `migrations/`: scripts SQL para crear las tablas necesarias.
-- `helm/chart-alerthub/`: chart de Helm oficial que empaqueta la aplicación, la base de datos Postgres y los recursos auxiliares.
+- `helm-chart-alerthub/chart-alerthub/`: chart de Helm oficial que empaqueta la aplicación, la base de datos Postgres y los recursos auxiliares.
 
 ## Requisitos
 
@@ -109,7 +130,7 @@ Ideal para:
 | `AUTH_BASIC_PASS` | Contraseña asociada al usuario Basic. | `""` |
 | `CLUSTER_NAME` | Valor por defecto para la etiqueta `cluster` cuando no llega en el payload. | `""` |
 
-> Si se definen simultáneamente autenticación Basic y Bearer, la solicitud se acepta cuando cumple con cualquiera de los dos mecanism
+> Si se definen simultáneamente autenticación Basic y Bearer, la solicitud se acepta cuando cumple con cualquiera de los dos mecanismos.
 
 2. Aplica las migraciones descritas arriba o reutiliza los scripts de `deploy/local/db-init` si deseas recrear el esquema completo.
 Los scripts de `migrations/` crean las tablas `alert_events`, `alert_state` y `alert_episodes` junto con los índices necesarios. Para una instalación local rápida puedes ejecutar:
@@ -119,6 +140,7 @@ createdb alerthub
 psql "$DATABASE_URL" -f migrations/001_init.sql
 psql "$DATABASE_URL" -f migrations/020_state.sql
 psql "$DATABASE_URL" -f migrations/030_nodepool.sql
+psql "$DATABASE_URL" -f migrations/040_alert_center.sql
 ```
 
 4. Ejecuta el servidor:
@@ -127,7 +149,8 @@ psql "$DATABASE_URL" -f migrations/030_nodepool.sql
    go run ./cmd/alerthub
    ```
 
-El servicio quedará escuchando en `http://localhost:8080` (o el puerto configurado) y aceptará peticiones en los endpoints `/api/v1/alerts` y `/api/v2/alerts`. No es necesario agregar esos endopint solo la URL base ya que Grafana agrega esos path automaticamente.
+El servicio quedará escuchando en `http://localhost:8080` (o el puerto configurado) y aceptará peticiones en los endpoints `/api/v1/alerts` y `/api/v2/alerts`.
+La consola operativa **Alert Center** queda disponible en `http://localhost:8080/alerts`.
 
 ## Pruebas
 
@@ -136,6 +159,42 @@ Los tests unitarios cubren la normalización de alertas y la persistencia de cat
 ```bash
 go test ./...
 ```
+## Alert Center
+
+Alert Center es la consola operativa de Alerthub para explorar episodios, revisar su timeline y exportar resultados desde una sola vista.
+
+### Rutas disponibles
+
+**UI**
+- `GET /alerts`: explorer con búsqueda, filtros, resumen y exportación.
+- `GET /alerts/:episodeId`: detalle del episodio con metadata, labels y timeline de eventos.
+
+**API**
+- `GET /api/alerts/episodes`: listado paginado con filtros y ordenamiento.
+- `GET /api/alerts/episodes/:episodeId`: detalle completo de un episodio.
+- `GET /api/alerts/overview`: métricas agregadas para el mismo conjunto filtrado.
+- `GET /api/alerts/export.csv`: exportación CSV respetando los filtros activos.
+
+### Filtros, búsqueda y exportación
+
+El endpoint `GET /api/alerts/episodes` soporta:
+
+- **Filtros**: `q`, `status`, `severity`, `alert_name`, `cluster`, `namespace`, `deployment`, `service`, `category`, `source`, `from`, `to`.
+- **Paginación**: `page`, `page_size`.
+- **Ordenamiento**: `sort_by`, `sort_dir`.
+
+La búsqueda textual se resuelve con un enfoque pragmático (`ILIKE` + filtros JSONB), suficiente para operación diaria sin agregar dependencias adicionales.
+
+### Cambios de datos e índices
+
+Para soportar Alert Center se incorporó la migración `migrations/040_alert_center.sql`, que agrega optimizaciones para:
+
+- filtros frecuentes por `status`, `severity`, `cluster` y `service` en episodios,
+- timeline por `fingerprint`, `starts_at`, `received_at`,
+- búsqueda sobre `summary`/`description` en `annotations`.
+
+Además, `alert_episodes.severity` se completa al crear el episodio desde eventos `firing`, lo que mejora filtros y vistas de prioridad.
+
 
 ## Panel de administración
 
@@ -148,7 +207,7 @@ Este flujo desbloquea los tableros cuando el hook de **Resolved** no llega (un c
 
 ## Despliegue con el chart de Helm
 
-El método soportado para orquestar Alerthub en Kubernetes es el chart `helm/chart-alerthub/`. Necesitas definir, al menos:
+El método soportado para orquestar Alerthub en Kubernetes es el chart `helm-chart-alerthub/chart-alerthub/`. Necesitas definir, al menos:
 
 - `global.image.repository` y `global.image.tag` con la imagen de contenedor que quieres desplegar.
 - Un secreto referenciado en `deployment.envFrom` que exponga `DATABASE_URL` y las credenciales necesarias.
@@ -160,7 +219,7 @@ El método soportado para orquestar Alerthub en Kubernetes es el chart `helm/cha
 Puedes tomar `helm/example/values.yaml` como base y adaptarlo a tu entorno. Una vez que tengas los valores listos, instala el chart con:
 
 ```bash
-helm install alerthub ./helm/chart-alerthub \
+helm install alerthub ./helm-chart-alerthub/chart-alerthub \
   --namespace alerthub-demo \
   --create-namespace \
   -f my-values.yaml
@@ -171,16 +230,16 @@ Sustituye `my-values.yaml` por tu archivo de configuración (puedes comenzar cop
 
 ### Bootstrap de base de datos con el chart
 
-El ConfigMap `pg-init-sql` incluido en el chart monta los archivos `000_extensions.sql`, `010_events.sql` y `020_events.sql` en `/docker-entrypoint-initdb.d`, y un `Job` auxiliar los ejecuta automáticamente contra la base declarada (ya sea la desplegada por el propio chart o una instancia externa como RDS). Esta lógica está activa por defecto (`initSql.enabled: true`), por lo que basta con desplegar el chart para que la base quede inicializada.
+Con el chart actual, las migraciones se ejecutan desde la propia imagen de Alerthub: el init process corre `/app/alerthub migrate` y aplica los `.sql` encontrados en `/app/migrations`. Esto permite que un `helm upgrade` aplique automáticamente nuevas migraciones incluidas en la imagen.
 
-Si en tu organización gestionas las migraciones por fuera del chart (por ejemplo con una herramienta dedicada), puedes desactivar el ConfigMap definiendo `initSql.enabled: false`. Cuando necesites añadir scripts adicionales, sobreescribe el mapa `initSql.files` en tus valores, asegurándote de listar las claves correspondientes en `initSql.items` cuando agregues nuevos archivos. Si ya cuentas con un `Secret` que expone `DATABASE_URL`, referencia su nombre mediante `initSql.databaseUrlSecret` para que el `Job` reutilice esas credenciales al momento de aplicar los scripts.
+Si en tu organización gestionas migraciones por fuera del chart, puedes desactivar por completo el mecanismo con `initSql.enabled: false`. Si ya cuentas con un `Secret` que expone `DATABASE_URL`, referencia su nombre mediante `initSql.databaseUrlSecret` para que el init process reutilice esas credenciales al aplicar los scripts.
 
 ### Configuración de Grafana
 
 Para integrar Grafana con Alerthub necesitas preparar tanto el canal de salida de alertas como la fuente de datos para los dashboards:
 
 1. **Punto de contacto (Contact point) de tipo Alertmanager.**
-   - Crea un contact point de tipo _Alertmanager_ y apunta la URL al `Ingress` que expone Alerthub. El README menciona los endpoints `/api/v1/alerts` y `/api/v2/alerts` porque son los paths que el servicio realmente expone; al configurar el contact point basta con indicar la URL base (por ejemplo `https://alerthub.mi-dominio.com`) ya que Grafana agrega automáticamente la ruta de ingesta (`/api/v1/alerts` por defecto) al enviar el webhook.
+   - Crea un contact point de tipo _Alertmanager_ y apunta la URL al `Ingress` que expone Alerthub.
    - Si utilizas las credenciales generadas por el chart de Helm, recupéralas desde el secreto `<release>-generated-credentials` (valor por defecto) con:
 
      ```bash
@@ -227,13 +286,13 @@ Con estos pasos Grafana podrá enviar alertas a Alerthub y consultar el históri
    ]
    ```
 
-2. **Normalización en `internal/httpapi/routes.go`**: se calcula un `status` a partir de `startsAt`/`endsAt`, se robustecen `rule_uid` (leyendo `__alert_rule_uid__`, `uid` o la URL del panel) y `rule_name`, y se completa la etiqueta `cluster` cuando llega vacía usando la cabecera `CLUSTER_NAME` o el label `node`. 【F:internal/httpapi/routes.go†L85-L147】
+2. **Normalización en `internal/httpapi/routes.go`**: se calcula un `status` a partir de `startsAt`/`endsAt`, se robustecen `rule_uid` (leyendo `__alert_rule_uid__`, `uid` o la URL del panel) y `rule_name`, y se completa la etiqueta `cluster` cuando llega vacía usando la cabecera `CLUSTER_NAME` o el label `node`.
 
-3. **Enriquecimiento en `internal/ingest/normalizer.go`**: el normalizador aplica reglas adicionales, como derivar `deployment` desde el nombre del pod (`payments-api-7c9d7f4c8-abc12` → `payments-api`), calcular el fingerprint y decidir la `category`. 【F:internal/ingest/normalizer.go†L21-L53】
+3. **Enriquecimiento en `internal/ingest/normalizer.go`**: el normalizador aplica reglas adicionales, como derivar `deployment` desde el nombre del pod (`payments-api-7c9d7f4c8-abc12` → `payments-api`), calcular el fingerprint y decidir la `category`.
 
-4. **Persistencia con `internal/store/events.go`**: la estructura normalizada se almacena en `alert_events`, guardando todo el mapa de labels y anotaciones como JSONB. 【F:internal/store/events.go†L11-L35】
+4. **Persistencia con `internal/store/events.go`**: la estructura normalizada se almacena en `alert_events`, guardando todo el mapa de labels y anotaciones como JSONB.
 
-5. **Consultas posteriores**: las columnas generadas definidas en [`deploy/local/db-init/010_events.sql`](deploy/local/db-init/010_events.sql) exponen `cluster`, `namespace`, `pod`, `nodepool`, `deployment`, `queue`, `vhost` y `severity` como campos directos para filtros frecuentes. El resto de etiquetas siguen disponibles en `alert_events.labels`, consultables con `labels->>'clave'` o filtros GIN (`labels @> '{"mi_label":"valor"}'`). 【F:deploy/local/db-init/010_events.sql†L1-L58】
+5. **Consultas posteriores**: las columnas generadas definidas en [`deploy/local/db-init/010_events.sql`](deploy/local/db-init/010_events.sql) exponen `cluster`, `namespace`, `pod`, `nodepool`, `deployment`, `queue`, `vhost` y `severity` como campos directos para filtros frecuentes. El resto de etiquetas siguen disponibles en `alert_events.labels`, consultables con `labels->>'clave'` o filtros GIN (`labels @> '{"mi_label":"valor"}'`).
 
 
 # Referencia de labels y filtros para dashboards
@@ -419,20 +478,16 @@ Materializar un label como columna (por ejemplo `team`, `owner`, `service`) **pu
 
 #### Pasos para exponer un nuevo label como columna generada
 
-1. Edita [`deploy/local/db-init/010_events.sql`](../deploy/local/db-init/010_events.sql):
+1. Edita [`deploy/local/db-init/010_events.sql`](deploy/local/db-init/010_events.sql):
    - Dentro del bloque `CREATE TABLE ... alert_events`, agrega la columna siguiendo este patrón:
      - `nombre_label text GENERATED ALWAYS AS ((labels->>'nombre_label')) STORED,`
    - En el bloque `-- Asegurar columnas GENERADAS...`, agrega también:
      - `ALTER TABLE alert_events ADD COLUMN IF NOT EXISTS nombre_label text GENERATED ALWAYS AS ((labels->>'nombre_label')) STORED;`
      Esto garantiza compatibilidad cuando la tabla ya existe.
 
-2. Replica exactamente las mismas líneas en:
-   - `helm/chart-alerthub/templates/init-sql-configmap.yaml`
-   Dentro de la sección `010_events.sql`, respetando la indentación YAML.
+2. Replica exactamente las mismas líneas en una nueva migración dentro de `migrations/` (por ejemplo, `050_new_label.sql`) para que `alerthub migrate` la aplique automáticamente en despliegues con Helm.
 
-3. Si el nuevo label será filtrado con frecuencia, agrega un índice dedicado en ambos scripts:
-   - `deploy/local/db-init/010_events.sql`
-   - `helm/chart-alerthub/templates/init-sql-configmap.yaml`
+3. Si el nuevo label será filtrado con frecuencia, agrega un índice dedicado tanto en `deploy/local/db-init/010_events.sql` como en la nueva migración de `migrations/`.
 
 > **Nota sobre índices dedicados**: cuando se espera filtrar habitualmente por el nuevo label, agrega:
 >
@@ -455,7 +510,7 @@ Sustituye `owner` y `'plataforma'` por el nombre del label y el valor real que q
 ALTER TABLE alert_events
   ADD COLUMN IF NOT EXISTS owner text GENERATED ALWAYS AS ((labels->>'owner')) STORED;
 
--- Índice opcional si el filtro es frecuente (decláralo también en helm/chart-alerthub/templates/init-sql-configmap.yaml)
+-- Índice opcional si el filtro es frecuente (decláralo también en la migración correspondiente de migrations/)
 CREATE INDEX IF NOT EXISTS ix_events_owner ON alert_events (owner);
 
 -- Consulta ejemplo

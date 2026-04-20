@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -82,4 +84,47 @@ func ApplyResolved(ctx context.Context, db *pgxpool.Pool,
 		}
 		return nil
 	})
+}
+
+func ResolveLifecycleFingerprint(ctx context.Context, db *pgxpool.Pool, incomingFingerprint, legacyFingerprint string, startsAt time.Time) (string, error) {
+	incomingFingerprint = strings.TrimSpace(incomingFingerprint)
+	legacyFingerprint = strings.TrimSpace(legacyFingerprint)
+	if incomingFingerprint == "" {
+		return legacyFingerprint, nil
+	}
+	if legacyFingerprint == "" || legacyFingerprint == incomingFingerprint {
+		return incomingFingerprint, nil
+	}
+
+	candidates := []string{incomingFingerprint, legacyFingerprint}
+	var chosen string
+	const episodeSQL = `
+SELECT fingerprint
+FROM alert_episodes
+WHERE started_at = $1
+  AND resolved_at IS NULL
+  AND fingerprint = ANY($2)
+ORDER BY CASE WHEN fingerprint = $3 THEN 0 ELSE 1 END
+LIMIT 1;`
+	if err := db.QueryRow(ctx, episodeSQL, startsAt, candidates, incomingFingerprint).Scan(&chosen); err == nil {
+		return chosen, nil
+	} else if err != pgx.ErrNoRows {
+		return incomingFingerprint, err
+	}
+
+	const stateSQL = `
+SELECT fingerprint
+FROM alert_state
+WHERE last_status = 'firing'
+  AND COALESCE(open_started_at, first_fired_at) = $1
+  AND fingerprint = ANY($2)
+ORDER BY CASE WHEN fingerprint = $3 THEN 0 ELSE 1 END
+LIMIT 1;`
+	if err := db.QueryRow(ctx, stateSQL, startsAt, candidates, incomingFingerprint).Scan(&chosen); err == nil {
+		return chosen, nil
+	} else if err != pgx.ErrNoRows {
+		return incomingFingerprint, err
+	}
+
+	return incomingFingerprint, nil
 }

@@ -22,6 +22,7 @@ type alertReportPayload struct {
 	GeneratedAt       time.Time
 	Since             time.Time
 	Until             time.Time
+	Location          *time.Location
 	Data              store.AlertReportData
 	SelectedSheetKeys map[string]struct{}
 }
@@ -73,7 +74,7 @@ const (
 	xlsxStyleTopDaysTotalAlternate
 )
 
-func handleAlertReport(w http.ResponseWriter, r *http.Request, db *pgxpool.Pool) {
+func handleAlertReport(w http.ResponseWriter, r *http.Request, db *pgxpool.Pool, timezones *timeZoneStore) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -109,7 +110,11 @@ func handleAlertReport(w http.ResponseWriter, r *http.Request, db *pgxpool.Pool)
 		}
 	}
 
-	now := time.Now().UTC()
+	location := time.UTC
+	if timezones != nil && timezones.Location() != nil {
+		location = timezones.Location()
+	}
+	now := time.Now().In(location)
 	generatedAt := now
 	var (
 		since          time.Time
@@ -128,12 +133,12 @@ func handleAlertReport(w http.ResponseWriter, r *http.Request, db *pgxpool.Pool)
 			return
 		}
 
-		fromDate, err := time.ParseInLocation("2006-01-02", fromStr, time.UTC)
+		fromDate, err := time.ParseInLocation("2006-01-02", fromStr, location)
 		if err != nil {
 			http.Error(w, "parámetro from inválido, usa el formato YYYY-MM-DD", http.StatusBadRequest)
 			return
 		}
-		toDate, err := time.ParseInLocation("2006-01-02", toStr, time.UTC)
+		toDate, err := time.ParseInLocation("2006-01-02", toStr, location)
 		if err != nil {
 			http.Error(w, "parámetro to inválido, usa el formato YYYY-MM-DD", http.StatusBadRequest)
 			return
@@ -143,9 +148,9 @@ func handleAlertReport(w http.ResponseWriter, r *http.Request, db *pgxpool.Pool)
 			return
 		}
 
-		since = fromDate
-		untilExclusive = toDate.Add(24 * time.Hour)
-		untilDisplay = untilExclusive.Add(-time.Nanosecond)
+		since = fromDate.UTC()
+		untilExclusive = toDate.Add(24 * time.Hour).UTC()
+		untilDisplay = untilExclusive.In(location).Add(-time.Nanosecond)
 		customEndDate = toDate
 		isCustom = true
 
@@ -171,9 +176,9 @@ func handleAlertReport(w http.ResponseWriter, r *http.Request, db *pgxpool.Pool)
 		}
 
 		rangeDays = days
-		untilExclusive = now
+		untilExclusive = now.UTC()
 		untilDisplay = now
-		since = now.Add(-time.Duration(days) * 24 * time.Hour)
+		since = now.Add(-time.Duration(days) * 24 * time.Hour).UTC()
 	}
 
 	if !untilExclusive.After(since) {
@@ -186,8 +191,8 @@ func handleAlertReport(w http.ResponseWriter, r *http.Request, db *pgxpool.Pool)
 		dailyLimit = 15
 	}
 
-	const topDurationsLimit = 5
-	reportData, err := store.FetchAlertReport(r.Context(), db, since, untilExclusive, 0, topDurationsLimit, dailyLimit)
+	const topDurationsLimit = 10
+	reportData, err := store.FetchAlertReport(r.Context(), db, since, untilExclusive, 0, topDurationsLimit, dailyLimit, location.String())
 	if err != nil {
 		log.Printf("report fetch error: %v", err)
 		http.Error(w, "error generando el reporte", http.StatusInternalServerError)
@@ -206,8 +211,9 @@ func handleAlertReport(w http.ResponseWriter, r *http.Request, db *pgxpool.Pool)
 	payload := alertReportPayload{
 		RangeDays:         rangeDays,
 		GeneratedAt:       generatedAt,
-		Since:             displaySince,
-		Until:             displayUntil,
+		Since:             displaySince.In(location),
+		Until:             displayUntil.In(location),
+		Location:          location,
 		Data:              reportData,
 		SelectedSheetKeys: selectedSheetKeys,
 	}
@@ -236,6 +242,9 @@ func handleAlertReport(w http.ResponseWriter, r *http.Request, db *pgxpool.Pool)
 
 func writeAlertReportExcel(w io.Writer, payload alertReportPayload) error {
 	const summarySheetName = "Resumen"
+	if payload.Location == nil {
+		payload.Location = time.UTC
+	}
 
 	resumenRows := [][]string{
 		{"Métrica", "Valor"},
@@ -256,10 +265,10 @@ func writeAlertReportExcel(w io.Writer, payload alertReportPayload) error {
 		resumenRows = append(resumenRows, []string{"Promedio por día", "0.0"})
 	}
 	if payload.Data.Summary.FirstEvent != nil {
-		resumenRows = append(resumenRows, []string{"Primer evento", payload.Data.Summary.FirstEvent.Format(time.RFC3339)})
+		resumenRows = append(resumenRows, []string{"Primer evento", payload.Data.Summary.FirstEvent.In(payload.Location).Format(time.RFC3339)})
 	}
 	if payload.Data.Summary.LastEvent != nil {
-		resumenRows = append(resumenRows, []string{"Último evento", payload.Data.Summary.LastEvent.Format("2006-01-02")})
+		resumenRows = append(resumenRows, []string{"Último evento", payload.Data.Summary.LastEvent.In(payload.Location).Format("2006-01-02")})
 	}
 
 	trendRows := buildDailyTrendRows(payload)
@@ -437,7 +446,7 @@ func writeAlertReportExcel(w io.Writer, payload alertReportPayload) error {
 	topDaysRows := [][]string{{"Fecha", "Eventos firing", "Eventos resueltos", "Eventos totales"}}
 	for _, item := range payload.Data.TopDays {
 		topDaysRows = append(topDaysRows, []string{
-			item.Day.Format("2006-01-02"),
+			item.Day.In(payload.Location).Format("2006-01-02"),
 			fmt.Sprintf("%d", item.FiringEvents),
 			fmt.Sprintf("%d", item.ResolvedEvents),
 			fmt.Sprintf("%d", item.TotalEvents),
@@ -447,24 +456,23 @@ func writeAlertReportExcel(w io.Writer, payload alertReportPayload) error {
 		topDaysRows = append(topDaysRows, []string{"Sin datos", "0", "0", "0"})
 	}
 
-	durationRows := [][]string{{"Regla", "Deployment/Queue/Nodepool", "Eventos", "Promedio (hh:mm:ss)", "Máximo (hh:mm:ss)"}}
+	durationRows := [][]string{{"Regla", "Deployment/Queue/Nodepool", "Alertas", "Duración total (hh:mm:ss)"}}
 	for _, item := range payload.Data.TopDurations {
 		durationRows = append(durationRows, []string{
 			item.RuleName,
 			item.Context,
 			fmt.Sprintf("%d", item.EventCount),
-			formatDuration(item.AvgDuration),
-			formatDuration(item.MaxDuration),
+			formatDuration(item.TotalDuration),
 		})
 	}
 	if len(durationRows) == 1 {
-		durationRows = append(durationRows, []string{"Sin datos", "", "0", "00:00:00", "00:00:00"})
+		durationRows = append(durationRows, []string{"Sin datos", "", "0", "00:00:00"})
 	}
 
 	historyRows := [][]string{{"Recibido", "Regla", "Status", "Queue", "Deployment", "Pod", "Descripción", "Duración (hh:mm:ss)"}}
 	for _, item := range payload.Data.Events {
 		historyRows = append(historyRows, []string{
-			item.ReceivedAt.Format(time.RFC3339),
+			item.ReceivedAt.In(payload.Location).Format(time.RFC3339),
 			item.RuleName,
 			item.Status,
 			item.Queue,
@@ -524,7 +532,7 @@ func writeAlertReportExcel(w io.Writer, payload alertReportPayload) error {
 		{key: sheetKeySummary, sheet: summarySheet},
 		{key: sheetKeyTopAlerts, sheet: topAlertsVisibleNew},
 		{key: sheetKeyTopDays, sheet: xlsxSheet{Name: "Alertas diarias", Table: topDaysRows, ColumnWidths: []float64{2, 2, 2, 2}, Customize: applyTopDaysStyles}},
-		{key: sheetKeyDurations, sheet: xlsxSheet{Name: "Duracion de Alertas", Table: durationRows, ColumnWidths: []float64{3, 3, 3, 3, 3}, Customize: applyTableStyles}},
+		{key: sheetKeyDurations, sheet: xlsxSheet{Name: "Duracion de Alertas", Table: durationRows, ColumnWidths: []float64{3, 3, 3, 3}, Customize: applyTableStyles}},
 		{key: sheetKeyHistory, sheet: xlsxSheet{Name: "Historial de Alertas", Table: historyRows, ColumnWidths: []float64{2.5, 5, 2, 5, 5, 5, 5, 2.5}, Customize: applyTableStyles}},
 	}
 
@@ -699,6 +707,10 @@ func buildDailyTrendRows(payload alertReportPayload) [][]string {
 	if payload.RangeDays <= 0 {
 		return nil
 	}
+	location := payload.Location
+	if location == nil {
+		location = time.UTC
+	}
 
 	endReference := payload.Until
 	if endReference.IsZero() {
@@ -707,13 +719,14 @@ func buildDailyTrendRows(payload alertReportPayload) [][]string {
 	if endReference.IsZero() {
 		endReference = time.Now().UTC()
 	}
-	endDay := time.Date(endReference.Year(), endReference.Month(), endReference.Day(), 0, 0, 0, 0, time.UTC)
+	endReference = endReference.In(location)
+	endDay := time.Date(endReference.Year(), endReference.Month(), endReference.Day(), 0, 0, 0, 0, location)
 	startDay := endDay.AddDate(0, 0, -(payload.RangeDays - 1))
 
 	counts := make(map[time.Time]int64, len(payload.Data.TopDays))
 	for _, item := range payload.Data.TopDays {
-		day := item.Day.UTC()
-		day = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
+		day := item.Day.In(location)
+		day = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, location)
 		counts[day] = item.FiringEvents
 	}
 

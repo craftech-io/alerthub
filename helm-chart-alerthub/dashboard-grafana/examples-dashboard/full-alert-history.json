@@ -92,7 +92,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "WITH last_by_fp AS (\n  SELECT DISTINCT ON (fingerprint)\n    fingerprint,\n    status,\n    received_at,\n    COALESCE(NULLIF(nodepool, ''), deployment) AS deployment\n  FROM alert_events\n  WHERE\n    rule_name ILIKE COALESCE(NULLIF('${rule_name:raw}', ''), '%')\n    AND (\n      COALESCE(NULLIF('${deployment:raw}', ''), '%') = '%'\n      OR COALESCE(NULLIF(nodepool, ''), deployment) ILIKE COALESCE(NULLIF('${deployment:raw}', ''), '%')\n    )\n  ORDER BY fingerprint, received_at DESC\n)\nSELECT COUNT(*)::int AS firing_count\nFROM last_by_fp\nWHERE status = 'firing'\n  AND NULLIF(btrim(deployment), '') IS NOT NULL;\n",
+          "rawSql": "WITH last_by_fp AS (\n  SELECT DISTINCT ON (fingerprint)\n    fingerprint,\n    status,\n    received_at,\n    COALESCE(NULLIF(nodepool, ''), deployment) AS deployment\n  FROM alert_events\n  WHERE\n    rule_name ILIKE COALESCE(NULLIF('${rule_name:raw}', ''), '%')\n    AND (\n      COALESCE(NULLIF('${deployment:raw}', ''), '%') = '%'\n      OR COALESCE(NULLIF(labels->>'pod', ''), NULLIF(labels->>'nodepool', ''), NULLIF(labels->>'deployment', ''), COALESCE(NULLIF(nodepool, ''), deployment)) ILIKE COALESCE(NULLIF('${deployment:raw}', ''), '%')\n    )\n  ORDER BY fingerprint, received_at DESC\n)\nSELECT COUNT(*)::int AS firing_count\nFROM last_by_fp\nWHERE status = 'firing'\n  AND NULLIF(btrim(deployment), '') IS NOT NULL;\n",
           "refId": "A",
           "sql": {
             "columns": [
@@ -182,7 +182,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "WITH last_by_fp AS (\n  SELECT DISTINCT ON (fingerprint)\n    fingerprint,\n    rule_name,\n    status,\n    starts_at,\n    received_at,\n    pod,\n    COALESCE(NULLIF(nodepool, ''), deployment) AS deployment\n  FROM alert_events\n  WHERE\n    rule_name ILIKE COALESCE(NULLIF('${rule_name:raw}', ''), '%')\n    AND (\n      COALESCE(NULLIF('${deployment:raw}', ''), '%') = '%'\n      OR COALESCE(NULLIF(nodepool, ''), deployment) ILIKE COALESCE(NULLIF('${deployment:raw}', ''), '%')\n    )\n  ORDER BY fingerprint, received_at DESC\n)\nSELECT\n  rule_name,\n  pod,\n  starts_at AS open_started_at,\n  to_char((now() - starts_at), 'HH24:MI:SS') AS duration_open_hms\nFROM last_by_fp\nWHERE status = 'firing'\n  AND deployment IS NOT NULL\nORDER BY open_started_at DESC;\n",
+          "rawSql": "WITH last_by_fp AS (\n  SELECT DISTINCT ON (fingerprint)\n    fingerprint,\n    rule_name,\n    status,\n    starts_at,\n    received_at,\n    COALESCE(NULLIF(labels->>'pod', ''), NULLIF(pod, ''), '') AS pod,\n    COALESCE(NULLIF(nodepool, ''), deployment) AS deployment\n  FROM alert_events\n  WHERE\n    rule_name ILIKE COALESCE(NULLIF('${rule_name:raw}', ''), '%')\n    AND (\n      COALESCE(NULLIF('${deployment:raw}', ''), '%') = '%'\n      OR COALESCE(NULLIF(labels->>'pod', ''), NULLIF(labels->>'nodepool', ''), NULLIF(labels->>'deployment', ''), COALESCE(NULLIF(nodepool, ''), deployment)) ILIKE COALESCE(NULLIF('${deployment:raw}', ''), '%')\n    )\n  ORDER BY fingerprint, received_at DESC\n)\nSELECT\n  rule_name,\n  pod,\n  starts_at AS open_started_at,\n  to_char((now() - starts_at), 'HH24:MI:SS') AS duration_open_hms\nFROM last_by_fp\nWHERE status = 'firing'\n  AND deployment IS NOT NULL\nORDER BY open_started_at DESC;\n",
           "refId": "A",
           "sql": {
             "columns": [
@@ -268,7 +268,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT\n  COUNT(*) AS firing_queues_total\nFROM alert_events\nWHERE\n  status = 'firing'\n  AND rule_name ILIKE COALESCE(NULLIF('${rule_name:raw}', ''), '%')\n  AND (\n    COALESCE(NULLIF('${deployment:raw}', ''), '%') = '%'\n    OR COALESCE(NULLIF(nodepool, ''), deployment) ILIKE COALESCE(NULLIF('${deployment:raw}', ''), '%')\n    OR COALESCE(NULLIF(nodepool, ''), deployment) IS NULL\n  )\n  AND $__timeFilter(received_at);\n",
+          "rawSql": "SELECT\n  COUNT(*) AS firing_queues_total\nFROM alert_events\nWHERE\n  status = 'firing'\n  AND rule_name ILIKE COALESCE(NULLIF('${rule_name:raw}', ''), '%')\n  AND (\n    COALESCE(NULLIF('${deployment:raw}', ''), '%') = '%'\n    OR COALESCE(NULLIF(labels->>'pod', ''), NULLIF(labels->>'nodepool', ''), NULLIF(labels->>'deployment', ''), COALESCE(NULLIF(nodepool, ''), deployment)) ILIKE COALESCE(NULLIF('${deployment:raw}', ''), '%')\n    OR COALESCE(NULLIF(labels->>'pod', ''), NULLIF(labels->>'nodepool', ''), NULLIF(labels->>'deployment', ''), COALESCE(NULLIF(nodepool, ''), deployment)) IS NULL\n  )\n  AND $__timeFilter(received_at);\n",
           "refId": "A",
           "sql": {
             "columns": [
@@ -472,7 +472,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT\n  received_at AS \"time\",\n  rule_name,\n  status,\n  namespace,\n  pod,\n  labels->>'node' AS node\nFROM alert_events\nWHERE\n  $__timeFilter(received_at)\n  AND rule_name ILIKE COALESCE(NULLIF('${rule_name:raw}', ''), '%')\n  AND (\n        COALESCE(NULLIF('${deployment:raw}', ''), '%') = '%'\n        OR COALESCE(NULLIF(nodepool, ''), deployment) ILIKE COALESCE(NULLIF('${deployment:raw}', ''), '%')\n      )\nORDER BY received_at DESC;\n",
+          "rawSql": "SELECT\n  received_at AS \"time\",\n  rule_name,\n  status,\n  namespace,\n  pod,\n  labels->>'node' AS node\nFROM alert_events\nWHERE\n  $__timeFilter(received_at)\n  AND rule_name ILIKE COALESCE(NULLIF('${rule_name:raw}', ''), '%')\n  AND (\n        COALESCE(NULLIF('${deployment:raw}', ''), '%') = '%'\n        OR COALESCE(NULLIF(labels->>'pod', ''), NULLIF(labels->>'nodepool', ''), NULLIF(labels->>'deployment', ''), COALESCE(NULLIF(nodepool, ''), deployment)) ILIKE COALESCE(NULLIF('${deployment:raw}', ''), '%')\n      )\nORDER BY received_at DESC;\n",
           "refId": "A",
           "sql": {
             "columns": [
@@ -699,7 +699,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "SELECT \n  rule_name,\n  COALESCE(NULLIF(nodepool, ''), deployment) AS pod,\n  COUNT(*) AS episodes\nFROM alert_events\nWHERE\n  status = 'firing'\n  AND rule_name ILIKE COALESCE(NULLIF('${rule_name:raw}', ''), '%')\n  AND (\n    COALESCE(NULLIF('${deployment:raw}', ''), '%') = '%'\n    OR COALESCE(NULLIF(nodepool, ''), deployment) ILIKE COALESCE(NULLIF('${deployment:raw}', ''), '%')\n    OR COALESCE(NULLIF(nodepool, ''), deployment) IS NULL\n  )\n  AND $__timeFilter(received_at)\nGROUP BY\n  rule_name,\n  COALESCE(NULLIF(nodepool, ''), deployment)\nORDER BY episodes DESC\nLIMIT 15;\n",
+          "rawSql": "SELECT \n  rule_name,\n  COALESCE(NULLIF(labels->>'pod', ''), NULLIF(labels->>'nodepool', ''), NULLIF(labels->>'deployment', ''), COALESCE(NULLIF(nodepool, ''), deployment)) AS pod,\n  COUNT(*) AS episodes\nFROM alert_events\nWHERE\n  status = 'firing'\n  AND rule_name ILIKE COALESCE(NULLIF('${rule_name:raw}', ''), '%')\n  AND (\n    COALESCE(NULLIF('${deployment:raw}', ''), '%') = '%'\n    OR COALESCE(NULLIF(labels->>'pod', ''), NULLIF(labels->>'nodepool', ''), NULLIF(labels->>'deployment', ''), COALESCE(NULLIF(nodepool, ''), deployment)) ILIKE COALESCE(NULLIF('${deployment:raw}', ''), '%')\n    OR COALESCE(NULLIF(labels->>'pod', ''), NULLIF(labels->>'nodepool', ''), NULLIF(labels->>'deployment', ''), COALESCE(NULLIF(nodepool, ''), deployment)) IS NULL\n  )\n  AND $__timeFilter(received_at)\nGROUP BY\n  rule_name,\n  COALESCE(NULLIF(labels->>'pod', ''), NULLIF(labels->>'nodepool', ''), NULLIF(labels->>'deployment', ''), COALESCE(NULLIF(nodepool, ''), deployment))\nORDER BY episodes DESC\nLIMIT 15;\n",
           "refId": "A",
           "sql": {
             "columns": [
