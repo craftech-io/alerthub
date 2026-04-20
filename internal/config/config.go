@@ -10,6 +10,8 @@ type Config struct {
 	BasicUser   string
 	BasicPass   string
 	ClusterName string // NUEVO: default para labels.cluster si no viene
+	AppVersion  string
+	TimeZone    string
 }
 
 func FromEnv() Config {
@@ -21,6 +23,8 @@ func FromEnv() Config {
 		BasicUser:   getenv("AUTH_BASIC_USER", ""),
 		BasicPass:   getenv("AUTH_BASIC_PASS", ""),
 		ClusterName: getenv("CLUSTER_NAME", ""), // NUEVO
+		AppVersion:  getenv("APP_VERSION", "dev"),
+		TimeZone:    getenv("APP_TIMEZONE", "America/Argentina/Buenos_Aires"),
 	}
 }
 

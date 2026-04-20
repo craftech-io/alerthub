@@ -7,6 +7,7 @@ type AlertWebhook struct {
 	Source      string
 	RuleUID     string
 	RuleName    string
+	Fingerprint string
 	Status      string // "firing" | "resolved" (puede venir vacío)
 	StartsAt    time.Time
 	EndsAt      *time.Time        // puede ser nil

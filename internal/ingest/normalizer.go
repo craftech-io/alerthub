@@ -20,7 +20,11 @@ func Normalize(in models.AlertWebhook, defaultSource string) (Normalized, error)
 		src = defaultSource
 	}
 
-	fp, category, _ := fingerprint.Build(in.RuleUID, in.Labels)
+	computedFP, category, _ := fingerprint.Build(in.RuleUID, in.Labels)
+	fp := strings.TrimSpace(in.Fingerprint)
+	if fp == "" {
+		fp = computedFP
+	}
 
 	if shouldForceNoDataCategory(in.RuleName, in.Labels, in.Annotations) {
 		category = "nodata"

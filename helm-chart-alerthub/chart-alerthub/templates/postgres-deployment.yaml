@@ -109,11 +109,6 @@ spec:
           {{- with .Values.postgres.volumeMounts }}
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if .Values.initSql.enabled }}
-            - name: {{ .Values.initSql.volumeName | default "init-sql" }}
-              mountPath: {{ .Values.initSql.mountPath | default "/docker-entrypoint-initdb.d" }}
-              readOnly: true
-          {{- end }}
           {{- with .Values.postgres.securityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
@@ -164,26 +159,5 @@ spec:
           {{- end }}
       {{- with .Values.postgres.volumes }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- if .Values.initSql.enabled }}
-        - name: {{ .Values.initSql.volumeName | default "init-sql" }}
-          configMap:
-            name: {{ .Values.initSql.configMapName | default "pg-init-sql" }}
-            {{- if .Values.initSql.items }}
-            items:
-            {{- range .Values.initSql.items }}
-              - key: {{ .key | quote }}
-                path: {{ default .key .path | quote }}
-                {{- if .mode }}
-                mode: {{ .mode }}
-                {{- end }}
-            {{- end }}
-            {{- else if .Values.initSql.files }}
-            items:
-            {{- range $filename, $_ := .Values.initSql.files }}
-              - key: {{ $filename | quote }}
-                path: {{ $filename | quote }}
-            {{- end }}
-            {{- end }}
       {{- end }}
 {{- end }}

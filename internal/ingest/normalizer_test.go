@@ -61,6 +61,28 @@ func TestNormalizeSetsNodepoolCategory(t *testing.T) {
 	}
 }
 
+func TestNormalizeUsesProvidedFingerprint(t *testing.T) {
+	now := time.Now().UTC()
+	in := models.AlertWebhook{
+		RuleUID:      "rule-pod",
+		RuleName:     "Pod Not Ready",
+		Fingerprint:  "am-fingerprint-123",
+		Status:       "firing",
+		StartsAt:     now,
+		Labels:       map[string]string{"cluster": "minikube-2", "namespace": "default", "pod": "pod-not"},
+		Annotations:  map[string]any{"summary": "pod not ready"},
+	}
+
+	normalized, err := Normalize(in, "alertmanager")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if normalized.Event.Fingerprint != "am-fingerprint-123" {
+		t.Fatalf("expected provided fingerprint to be preserved, got %q", normalized.Event.Fingerprint)
+	}
+}
+
 func TestInsertEventPersistsCategory(t *testing.T) {
 	recorder := &recordingExec{}
 	now := time.Now().UTC()

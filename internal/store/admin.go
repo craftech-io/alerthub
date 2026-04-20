@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"alerthub/pkg/models"
@@ -36,7 +37,7 @@ LEFT JOIN LATERAL (
   LIMIT 1
 ) ev ON true
 WHERE s.last_status = 'firing'
-ORDER BY started_at ASC;
+ORDER BY started_at DESC;
 `
 
 func ListActiveAlerts(ctx context.Context, db *pgxpool.Pool) ([]ActiveAlert, error) {
@@ -142,4 +143,96 @@ func ResolveAlertManually(ctx context.Context, db *pgxpool.Pool, fingerprint str
 	}
 
 	return nil
+}
+
+type EpisodeReconcileResult struct {
+	InsertedEpisodes     int64 `json:"inserted_episodes"`
+	InsertedResolvedOnly int64 `json:"inserted_resolved_only"`
+	ResolvedEpisodes     int64 `json:"resolved_episodes"`
+}
+
+func ReconcileEpisodesFromEvents(ctx context.Context, db *pgxpool.Pool) (EpisodeReconcileResult, error) {
+	var result EpisodeReconcileResult
+
+	insertSQL := `
+INSERT INTO alert_episodes (fingerprint, rule_uid, rule_name, namespace, deployment, pod, started_at, labels, severity)
+SELECT
+  e.fingerprint,
+  e.rule_uid,
+  e.rule_name,
+  COALESCE(e.labels->>'namespace', ''),
+  COALESCE(e.labels->>'deployment', ''),
+  COALESCE(e.labels->>'pod', ''),
+  e.starts_at,
+  e.labels,
+  COALESCE(NULLIF(e.labels->>'severity', ''), 'unknown')
+FROM alert_events e
+WHERE e.status='firing'
+  AND NOT EXISTS (
+    SELECT 1 FROM alert_episodes ep
+    WHERE ep.fingerprint=e.fingerprint AND ep.started_at=e.starts_at
+  );`
+
+	tag, err := db.Exec(ctx, insertSQL)
+	if err != nil {
+		return result, fmt.Errorf("insert missing episodes: %w", err)
+	}
+	result.InsertedEpisodes = tag.RowsAffected()
+
+	insertResolvedOnlySQL := `
+INSERT INTO alert_episodes (fingerprint, rule_uid, rule_name, namespace, deployment, pod, started_at, labels, severity, resolved_at, duration_seconds)
+SELECT
+  e.fingerprint,
+  e.rule_uid,
+  e.rule_name,
+  COALESCE(e.labels->>'namespace', ''),
+  COALESCE(e.labels->>'deployment', ''),
+  COALESCE(e.labels->>'pod', ''),
+  e.starts_at,
+  e.labels,
+  COALESCE(NULLIF(e.labels->>'severity', ''), 'unknown'),
+  COALESCE(e.ends_at, e.received_at) AS resolved_at,
+  GREATEST(0, EXTRACT(EPOCH FROM (COALESCE(e.ends_at, e.received_at) - e.starts_at))::bigint) AS duration_seconds
+FROM alert_events e
+WHERE e.status='resolved'
+  AND NOT EXISTS (
+    SELECT 1 FROM alert_events ef
+    WHERE ef.fingerprint=e.fingerprint AND ef.starts_at=e.starts_at AND ef.status='firing'
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM alert_episodes ep
+    WHERE ep.fingerprint=e.fingerprint AND ep.started_at=e.starts_at
+  );`
+
+	tag, err = db.Exec(ctx, insertResolvedOnlySQL)
+	if err != nil {
+		return result, fmt.Errorf("insert resolved-only episodes: %w", err)
+	}
+	result.InsertedResolvedOnly = tag.RowsAffected()
+
+	resolveSQL := `
+WITH resolved AS (
+  SELECT
+    e.fingerprint,
+    e.starts_at,
+    MAX(COALESCE(e.ends_at, e.received_at)) AS resolved_at
+  FROM alert_events e
+  WHERE e.status='resolved'
+  GROUP BY e.fingerprint, e.starts_at
+)
+UPDATE alert_episodes ep
+SET resolved_at = r.resolved_at,
+    duration_seconds = EXTRACT(EPOCH FROM (r.resolved_at - ep.started_at))::bigint
+FROM resolved r
+WHERE ep.fingerprint=r.fingerprint
+  AND ep.started_at=r.starts_at
+  AND ep.resolved_at IS NULL;`
+
+	tag, err = db.Exec(ctx, resolveSQL)
+	if err != nil {
+		return result, fmt.Errorf("resolve open episodes from events: %w", err)
+	}
+	result.ResolvedEpisodes = tag.RowsAffected()
+
+	return result, nil
 }

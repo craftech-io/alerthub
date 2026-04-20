@@ -48,11 +48,12 @@ type AlertReportData struct {
 }
 
 type AlertReportDuration struct {
-	RuleName    string
-	EventCount  int64
-	AvgDuration time.Duration
-	MaxDuration time.Duration
-	Context     string
+	RuleName      string
+	EventCount    int64
+	TotalDuration time.Duration
+	AvgDuration   time.Duration
+	MaxDuration   time.Duration
+	Context       string
 }
 
 type AlertReportCategoryMetrics struct {
@@ -63,6 +64,7 @@ type AlertReportCategoryMetrics struct {
 }
 
 type AlertReportEvent struct {
+	EpisodeID   string
 	ReceivedAt  time.Time
 	RuleName    string
 	Status      string
@@ -107,9 +109,10 @@ FROM (
     annotations->>'description' AS description_value,
     annotations->>'summary' AS summary_value,
     CASE
-      WHEN queue IS NOT NULL AND queue <> '' THEN queue
-      WHEN deployment IS NOT NULL AND deployment <> '' THEN deployment
-      WHEN nodepool IS NOT NULL AND nodepool <> '' THEN nodepool
+      WHEN labels->>'queue' IS NOT NULL AND labels->>'queue' <> '' THEN labels->>'queue'
+      WHEN labels->>'pod' IS NOT NULL AND labels->>'pod' <> '' THEN labels->>'pod'
+      WHEN labels->>'deployment' IS NOT NULL AND labels->>'deployment' <> '' THEN labels->>'deployment'
+      WHEN labels->>'nodepool' IS NOT NULL AND labels->>'nodepool' <> '' THEN labels->>'nodepool'
       ELSE NULL
     END AS context_value
   FROM alert_events
@@ -141,9 +144,10 @@ FROM (
     annotations->>'description' AS description_value,
     annotations->>'summary' AS summary_value,
     CASE
-      WHEN queue IS NOT NULL AND queue <> '' THEN queue
-      WHEN deployment IS NOT NULL AND deployment <> '' THEN deployment
-      WHEN nodepool IS NOT NULL AND nodepool <> '' THEN nodepool
+      WHEN labels->>'queue' IS NOT NULL AND labels->>'queue' <> '' THEN labels->>'queue'
+      WHEN labels->>'pod' IS NOT NULL AND labels->>'pod' <> '' THEN labels->>'pod'
+      WHEN labels->>'deployment' IS NOT NULL AND labels->>'deployment' <> '' THEN labels->>'deployment'
+      WHEN labels->>'nodepool' IS NOT NULL AND labels->>'nodepool' <> '' THEN labels->>'nodepool'
       ELSE NULL
     END AS context_value
   FROM alert_events
@@ -156,7 +160,7 @@ ORDER BY total_events DESC, rule_name ASC, context ASC;
 
 	reportTopDaysSQL = `
 SELECT
-  date_trunc('day', received_at) AS day,
+  (date_trunc('day', received_at AT TIME ZONE $3) AT TIME ZONE $3) AS day,
   COUNT(*) AS total_events,
   COALESCE(SUM(CASE WHEN status = 'firing' THEN 1 ELSE 0 END), 0) AS firing_events,
   COALESCE(SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END), 0) AS resolved_events
@@ -165,51 +169,68 @@ WHERE received_at >= $1
   AND received_at < $2
 GROUP BY day
 ORDER BY day ASC
-LIMIT $3;
+LIMIT $4;
 `
 
 	reportTopDurationsSQL = `
 SELECT
   rule_name,
   COUNT(*) AS event_count,
+  SUM(duration_seconds) AS total_duration_seconds,
   AVG(duration_seconds) AS avg_duration_seconds,
   MAX(duration_seconds) AS max_duration_seconds,
-  COALESCE(array_to_string(array_remove(array_agg(DISTINCT context_value ORDER BY context_value), NULL), ', '), '') AS context
+  COALESCE(context_value, '') AS context
 FROM (
   SELECT
-    rule_name,
-    rule_uid,
-    EXTRACT(EPOCH FROM (COALESCE(LEAST(ends_at, $2), $2) - starts_at)) AS duration_seconds,
+    e.rule_name,
+    e.rule_uid,
+    GREATEST(EXTRACT(EPOCH FROM ((CASE WHEN st.last_status = 'firing' AND COALESCE(st.open_started_at, st.first_fired_at) = e.started_at THEN NOW() ELSE COALESCE(e.resolved_at, ev_last.last_received_at, e.started_at) END) - e.started_at)), 0) AS duration_seconds,
     CASE
-      WHEN queue IS NOT NULL AND queue <> '' THEN queue
-      WHEN deployment IS NOT NULL AND deployment <> '' THEN deployment
-      WHEN nodepool IS NOT NULL AND nodepool <> '' THEN nodepool
+      WHEN e.labels->>'queue' IS NOT NULL AND e.labels->>'queue' <> '' THEN e.labels->>'queue'
+      WHEN e.pod IS NOT NULL AND e.pod <> '' THEN e.pod
+      WHEN e.deployment IS NOT NULL AND e.deployment <> '' THEN e.deployment
+      WHEN e.labels->>'nodepool' IS NOT NULL AND e.labels->>'nodepool' <> '' THEN e.labels->>'nodepool'
       ELSE NULL
     END AS context_value
-  FROM alert_events
-  WHERE received_at >= $1
-    AND received_at < $2
+  FROM alert_episodes e
+  LEFT JOIN alert_state st
+    ON st.fingerprint = e.fingerprint
+  LEFT JOIN LATERAL (
+    SELECT MAX(ae.received_at) AS last_received_at
+    FROM alert_events ae
+    WHERE ae.fingerprint = e.fingerprint AND ae.starts_at = e.started_at
+  ) ev_last ON true
+  WHERE e.started_at >= $1
+    AND e.started_at < $2
 ) ranked
-GROUP BY rule_name, rule_uid
-ORDER BY avg_duration_seconds DESC, event_count DESC
+GROUP BY rule_name, rule_uid, context_value
+ORDER BY avg_duration_seconds DESC NULLS LAST, max_duration_seconds DESC NULLS LAST, event_count DESC, rule_name ASC, context ASC
 LIMIT $3;
 `
 
 	reportAllEventsSQL = `
 SELECT
-  received_at,
-  rule_name,
-  status,
-  COALESCE(queue, '') AS queue,
-  COALESCE(deployment, '') AS deployment,
-  COALESCE(pod, '') AS pod,
-  COALESCE(annotations->>'description', '') AS description,
-  starts_at,
-  ends_at
-FROM alert_events
-WHERE received_at >= $1
-  AND received_at < $2
-ORDER BY received_at DESC;
+  COALESCE(ep.episode_id::text, '') AS episode_id,
+  ae.received_at,
+  ae.rule_name,
+  ae.status,
+  COALESCE(ae.labels->>'queue', '') AS queue,
+  COALESCE(ae.labels->>'deployment', '') AS deployment,
+  COALESCE(ae.labels->>'pod', '') AS pod,
+  COALESCE(ae.annotations->>'description', '') AS description,
+  ae.starts_at,
+  ae.ends_at
+FROM alert_events ae
+LEFT JOIN alert_episodes ep
+  ON ep.fingerprint = ae.fingerprint
+ AND ep.started_at = ae.starts_at
+WHERE ae.received_at >= $1
+  AND ae.received_at < $2
+ORDER BY
+  ae.received_at DESC,
+  ae.starts_at DESC,
+  CASE WHEN ae.status = 'firing' THEN 0 ELSE 1 END ASC,
+  ae.rule_name ASC;
 `
 
 	reportCategorySummarySQL = `
@@ -225,12 +246,15 @@ WHERE received_at >= $1
 `
 )
 
-func FetchAlertReport(ctx context.Context, db *pgxpool.Pool, since, until time.Time, topAlertsLimit, topDurationsLimit, dayLimit int) (AlertReportData, error) {
+func FetchAlertReport(ctx context.Context, db *pgxpool.Pool, since, until time.Time, topAlertsLimit, topDurationsLimit, dayLimit int, dayTimeZone string) (AlertReportData, error) {
 	if topDurationsLimit <= 0 {
 		topDurationsLimit = 10
 	}
 	if dayLimit <= 0 {
 		dayLimit = 10
+	}
+	if strings.TrimSpace(dayTimeZone) == "" {
+		dayTimeZone = "UTC"
 	}
 
 	data := AlertReportData{}
@@ -303,7 +327,7 @@ func FetchAlertReport(ctx context.Context, db *pgxpool.Pool, since, until time.T
 	}
 	rows.Close()
 
-	rows, err = db.Query(ctx, reportTopDaysSQL, since, until, dayLimit)
+	rows, err = db.Query(ctx, reportTopDaysSQL, since, until, dayTimeZone, dayLimit)
 	if err != nil {
 		return AlertReportData{}, err
 	}
@@ -331,11 +355,14 @@ func FetchAlertReport(ctx context.Context, db *pgxpool.Pool, since, until time.T
 	}
 	for rows.Next() {
 		var item AlertReportDuration
-		var avgSeconds, maxSeconds float64
+		var totalSeconds, avgSeconds, maxSeconds float64
 		var context pgtype.Text
-		if err := rows.Scan(&item.RuleName, &item.EventCount, &avgSeconds, &maxSeconds, &context); err != nil {
+		if err := rows.Scan(&item.RuleName, &item.EventCount, &totalSeconds, &avgSeconds, &maxSeconds, &context); err != nil {
 			rows.Close()
 			return AlertReportData{}, err
+		}
+		if totalSeconds < 0 {
+			totalSeconds = 0
 		}
 		if avgSeconds < 0 {
 			avgSeconds = 0
@@ -343,6 +370,7 @@ func FetchAlertReport(ctx context.Context, db *pgxpool.Pool, since, until time.T
 		if maxSeconds < 0 {
 			maxSeconds = 0
 		}
+		item.TotalDuration = time.Duration(totalSeconds * float64(time.Second))
 		item.AvgDuration = time.Duration(avgSeconds * float64(time.Second))
 		item.MaxDuration = time.Duration(maxSeconds * float64(time.Second))
 		if context.Valid {
@@ -368,7 +396,7 @@ func FetchAlertReport(ctx context.Context, db *pgxpool.Pool, since, until time.T
 		var item AlertReportEvent
 		var startsAt time.Time
 		var endsAt pgtype.Timestamptz
-		if err := rows.Scan(&item.ReceivedAt, &item.RuleName, &item.Status, &item.Queue, &item.Deployment, &item.Pod, &item.Description, &startsAt, &endsAt); err != nil {
+		if err := rows.Scan(&item.EpisodeID, &item.ReceivedAt, &item.RuleName, &item.Status, &item.Queue, &item.Deployment, &item.Pod, &item.Description, &startsAt, &endsAt); err != nil {
 			rows.Close()
 			return AlertReportData{}, err
 		}

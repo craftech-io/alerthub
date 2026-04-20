@@ -27,12 +27,14 @@
 {{- $_ := set $bools "initContainerEnabled" (and $initSqlEnabled $postgresEnabled) -}}
 {{- if hasKey $initContainerCfg "enabled" -}}
   {{- $initContainerRaw := index $initContainerCfg "enabled" -}}
-  {{- if kindIs "bool" $initContainerRaw -}}
-    {{- $_ := set $bools "initContainerEnabled" (and $initSqlEnabled $initContainerRaw) -}}
-  {{- else if $initContainerRaw -}}
-    {{- $_ := set $bools "initContainerEnabled" $initSqlEnabled -}}
-  {{- else -}}
-    {{- $_ := set $bools "initContainerEnabled" false -}}
+  {{- if ne (typeOf $initContainerRaw) "<nil>" -}}
+    {{- if kindIs "bool" $initContainerRaw -}}
+      {{- $_ := set $bools "initContainerEnabled" (and $initSqlEnabled $initContainerRaw) -}}
+    {{- else if $initContainerRaw -}}
+      {{- $_ := set $bools "initContainerEnabled" $initSqlEnabled -}}
+    {{- else -}}
+      {{- $_ := set $bools "initContainerEnabled" false -}}
+    {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- $initContainerEnabled := index $bools "initContainerEnabled" -}}
@@ -43,12 +45,14 @@
 {{- $_ := set $bools "jobEnabled" (and .Values.global.enabled $initSqlEnabled (not $initContainerEnabled)) -}}
 {{- if hasKey $jobCfg "enabled" -}}
   {{- $jobEnabledRaw := index $jobCfg "enabled" -}}
-  {{- if kindIs "bool" $jobEnabledRaw -}}
-    {{- $_ := set $bools "jobEnabled" (and .Values.global.enabled $initSqlEnabled $jobEnabledRaw) -}}
-  {{- else if $jobEnabledRaw -}}
-    {{- $_ := set $bools "jobEnabled" (and .Values.global.enabled $initSqlEnabled true) -}}
-  {{- else -}}
-    {{- $_ := set $bools "jobEnabled" false -}}
+  {{- if ne (typeOf $jobEnabledRaw) "<nil>" -}}
+    {{- if kindIs "bool" $jobEnabledRaw -}}
+      {{- $_ := set $bools "jobEnabled" (and .Values.global.enabled $initSqlEnabled $jobEnabledRaw) -}}
+    {{- else if $jobEnabledRaw -}}
+      {{- $_ := set $bools "jobEnabled" (and .Values.global.enabled $initSqlEnabled true) -}}
+    {{- else -}}
+      {{- $_ := set $bools "jobEnabled" false -}}
+    {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- $jobEnabled := index $bools "jobEnabled" -}}
@@ -75,9 +79,9 @@
   {{- fail "The credentials configuration must expose a DATABASE_URL entry or composition for initSql.job to run" -}}
 {{- end -}}
 {{- $jobName := default (printf "%s-init-sql" (include "project.name" .)) (index $jobCfg "name") -}}
-{{- $imageRepo := default .Values.postgres.image.repository (dig "image" "repository" $jobCfg nil) -}}
-{{- $imageTag := default .Values.postgres.image.tag (dig "image" "tag" $jobCfg nil) -}}
-{{- $imagePullPolicy := default (default "IfNotPresent" .Values.postgres.image.pullPolicy) (dig "image" "pullPolicy" $jobCfg nil) -}}
+{{- $imageRepo := default .Values.global.image.repository (dig "image" "repository" $jobCfg nil) -}}
+{{- $imageTag := default .Values.global.image.tag (dig "image" "tag" $jobCfg nil) -}}
+{{- $imagePullPolicy := default (default "IfNotPresent" .Values.global.image.pullPolicy) (dig "image" "pullPolicy" $jobCfg nil) -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -131,22 +135,11 @@ spec:
           image: {{ $imageRepo }}:{{ $imageTag }}
           imagePullPolicy: {{ $imagePullPolicy | quote }}
           command:
-            - /bin/sh
-          args:
-            - -c
-            - |
-              set -euo pipefail
-              tmpfile="/tmp/sql-files"
-              find {{ default "/docker-entrypoint-initdb.d" (index $initSqlCfg "mountPath") }} -maxdepth 1 -type f -name '*.sql' | sort > "${tmpfile}"
-              if [ ! -s "${tmpfile}" ]; then
-                echo "No SQL files found in {{ default "/docker-entrypoint-initdb.d" (index $initSqlCfg "mountPath") }}" >&2
-                exit 1
-              fi
-              while IFS= read -r file; do
-                echo "Applying $file"
-                psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$file"
-              done < "${tmpfile}"
+            - /app/alerthub
+            - migrate
           env:
+            - name: MIGRATIONS_DIR
+              value: {{ default "/app/migrations" (index $initSqlCfg "migrationDir") | quote }}
             {{- if $credentialsConfig.enabled }}
               {{- $secretEnvKeys := keys $credentialsConfig.secretKeys | sortAlpha -}}
               {{- range $envName := $secretEnvKeys }}
@@ -185,10 +178,6 @@ spec:
           envFrom:
             {{ toYaml . | nindent 12 }}
 {{- end }}
-          volumeMounts:
-            - name: {{ default "pg-init" (index $initSqlCfg "volumeName") }}
-              mountPath: {{ default "/docker-entrypoint-initdb.d" (index $initSqlCfg "mountPath") }}
-              readOnly: true
 {{- with (index $jobCfg "resources") }}
           resources:
             {{ toYaml . | nindent 12 }}
@@ -204,27 +193,5 @@ spec:
 {{- with (index $jobCfg "affinity") }}
       affinity:
         {{- toYaml . | nindent 8 }}
-{{- end }}
-      volumes:
-        - name: {{ default "pg-init" (index $initSqlCfg "volumeName") }}
-          configMap:
-            name: {{ default "pg-init-sql" (index $initSqlCfg "configMapName") }}
-            defaultMode: 0444
-{{- $initSqlItems := index $initSqlCfg "items" -}}
-{{- if $initSqlItems }}
-            items:
-{{ range $initSqlItems }}
-              - key: {{ .key | quote }}
-                path: {{ default .key .path | quote }}
-{{- if .mode }}
-                mode: {{ .mode }}
-{{- end }}
-{{- end }}
-{{- else if (index $initSqlCfg "files") }}
-            items:
-{{ range $filename, $_ := (index $initSqlCfg "files") }}
-              - key: {{ $filename | quote }}
-                path: {{ $filename | quote }}
-{{- end }}
 {{- end }}
 {{- end }}
